@@ -191,7 +191,7 @@ jemand genau beim Speichern dazwischenkommt) und dass sich alle Bildschirme zeic
 1. Einmalig Repository-Secrets anlegen (*Settings → Secrets and variables → Actions*):
    `KEYSTORE_BASE64` (`base64 -w0 release.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` –
    alternativ mit dem Präfix `SIGNING_` (`SIGNING_KEYSTORE_BASE64` …).
-2. Die Versionsnummer in der Datei `VERSION` erhöhen und pushen. Der Workflow baut die signierte
+2. Die Versionsnummer in der Datei `VERSION` erhöhen und auf `main` pushen. Der Workflow baut die signierte
    APK, legt den Tag `vX.Y.Z` an und hängt die APK an ein GitHub-Release.
 3. In Obtainium: *App hinzufügen* → `https://github.com/haigerman/family-list`.
 

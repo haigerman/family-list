@@ -7,9 +7,14 @@ name: Release
 
 on:
   push:
-    branches: [main, 'claude/**']
+    # nur main – ein zweiter Lauf auf einem anderen Branch würde sich mit diesem um dasselbe Release streiten
+    branches: [main]
     paths: [VERSION]
   workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
