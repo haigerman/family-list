@@ -38,6 +38,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -95,8 +103,31 @@ fun NotesTab(data: FamilyData, myName: String) {
     var open by remember { mutableStateOf<Note?>(null) }
     var creating by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    val notes = myNotes(data, myName)
+    // weggewischt, aber noch nicht gelöscht: so lange „Rückgängig“ angeboten wird
+    var hidden by remember { mutableStateOf(setOf<String>()) }
+    val snackbar = remember { SnackbarHostState() }
+    val notes = myNotes(data, myName).filter { it.id !in hidden }
 
+    /**
+     * Nach links gewischt: erst ausblenden und „Rückgängig“ anbieten, gelöscht wird erst danach –
+     * samt Anhängen. Verlässt man den Bildschirm vorher, wird trotzdem gelöscht.
+     */
+    fun swipedAway(note: Note) {
+        hidden = hidden + note.id
+        scope.launch {
+            var undone = false
+            try {
+                undone = snackbar.showSnackbar(
+                    "„${note.title}“ gelöscht", actionLabel = "Rückgängig", duration = SnackbarDuration.Short,
+                ) == SnackbarResult.ActionPerformed
+            } finally {
+                if (!undone) Store.submit(NoteDelete(listOf(note.id)))
+                hidden = hidden - note.id
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -138,12 +169,15 @@ fun NotesTab(data: FamilyData, myName: String) {
                     }
                 }
                 items(notes, key = { it.id }) { note ->
-                    NoteCard(note, Modifier.animateItem()) { open = note }
+                    SwipeToDelete(Modifier.animateItem(), onDelete = { swipedAway(note) }) {
+                        NoteCard(note, Modifier) { open = note }
+                    }
                 }
                 if (myName.isNotBlank()) {
                     item(key = "hint") {
                         Text(
-                            "🔒 Deine Notizen siehst in der App nur du. In OpenCloud liegen sie in Notizen.md – dort kann sie jeder im Space lesen.",
+                            (if (notes.isNotEmpty()) "Zum Löschen eine Notiz nach links wischen. " else "") +
+                                "🔒 Deine Notizen siehst in der App nur du. In OpenCloud liegen sie in Notizen.md – dort kann sie jeder im Space lesen.",
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 8.dp, top = 8.dp),
                         )
@@ -153,11 +187,44 @@ fun NotesTab(data: FamilyData, myName: String) {
         }
     }
 
+    SnackbarHost(
+        snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+    ) { data ->
+        Snackbar(data, containerColor = CardOn, contentColor = MaterialTheme.colorScheme.onSurface, actionColor = Sand)
+    }
+    }
+
     if (creating || open != null) {
         // die Notiz aktuell halten: kommt beim Abgleich etwas dazu (z. B. ein Anhang), zeigt die Ansicht es
         val current = open?.let { o -> data.notes.firstOrNull { it.id == o.id } ?: o }
         NoteScreen(current, myName, onClose = { creating = false; open = null })
     }
+}
+
+/** Nach links wischen löscht; dahinter erscheint ein roter Streifen mit „Löschen“. */
+@Composable
+private fun SwipeToDelete(modifier: Modifier, onDelete: () -> Unit, content: @Composable () -> Unit) {
+    val state = rememberSwipeToDismissBoxState()
+    SwipeToDismissBox(
+        state = state,
+        modifier = modifier,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        onDismiss = { if (it == SwipeToDismissBoxValue.EndToStart) onDelete() },
+        backgroundContent = {
+            val active = state.targetValue == SwipeToDismissBoxValue.EndToStart
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Coral.copy(alpha = if (active) 0.85f else 0.35f))
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text("🗑  Löschen", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Night)
+            }
+        },
+    ) { content() }
 }
 
 @Composable
