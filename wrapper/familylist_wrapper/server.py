@@ -199,6 +199,14 @@ def build_app(config: Config, get_service: Callable[[], NotesService] | None = N
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse(f"ok {__version__}")
 
+    async def no_stream(_: Request) -> PlainTextResponse:
+        # Kein Ereignis-Strom per GET (zustandslos, Antworten kommen direkt auf den POST).
+        # Ohne das würde GET mit 200 antworten und offen bleiben – Claudes Prüfung beim
+        # Einrichten des Connectors liest das als „Anmeldung nötig“.
+        return PlainTextResponse("Method Not Allowed", status_code=405, headers={"Allow": "POST, DELETE"})
+
+    # vor die MCP-Route, damit GET hier landet; POST geht weiter an MCP
+    app.router.routes.insert(0, Route(f"/{config.secret}/mcp", no_stream, methods=["GET"]))
     app.router.routes.append(Route("/health", health))
     return app
 

@@ -5,6 +5,11 @@ backup.winterkind.me {
 	handle_path /family-list/* {
 		reverse_proxy family-list-wrapper:8000
 	}
+	# alles andere: „nicht gefunden“. Ohne diese Zeile antwortet Caddy mit einer leeren Seite
+	# und Status 200 – Claude hält das beim Einrichten des Connectors für eine Anmeldeseite.
+	handle {
+		respond 404
+	}
 	# keine Zugriffsprotokolle: der Pfad enthält das Geheimnis
 	log {
 		output discard

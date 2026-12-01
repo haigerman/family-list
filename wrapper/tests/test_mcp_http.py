@@ -50,6 +50,18 @@ def test_wrong_path_is_not_found(setup):
     assert http.get("/health").text.startswith("ok")
 
 
+def test_auth_discovery_finds_no_login(setup):
+    """Claude prüft beim Einrichten, ob eine Anmeldung nötig ist – überall darf nur 404/405 kommen."""
+    http, _ = setup
+    r = http.get(f"/{SECRET}/mcp", headers={"Accept": "text/event-stream"})
+    assert r.status_code == 405
+    for path in ("/.well-known/oauth-protected-resource", f"/.well-known/oauth-protected-resource/{SECRET}/mcp",
+                 "/.well-known/oauth-authorization-server", f"/{SECRET}/.well-known/oauth-protected-resource"):
+        assert http.get(path).status_code == 404, path
+    # ohne Anmeldung direkt nutzbar
+    assert "WWW-Authenticate" not in rpc(http, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}).headers
+
+
 def test_tools_are_listed_with_instructions(setup):
     http, _ = setup
     info = init(http)
