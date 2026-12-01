@@ -1,0 +1,88 @@
+"""Der ganze Weg wie aus claude.ai: HTTP-Anfrage an den geheimen Pfad → MCP-Werkzeug → OpenCloud."""
+
+import json
+from datetime import datetime
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from familylist_wrapper.notes import parse_notes
+from familylist_wrapper.opencloud import OpenCloud
+from familylist_wrapper.server import Config, build_app
+from familylist_wrapper.service import NotesService
+
+from .fake_opencloud import SPACE, FakeOpenCloud
+
+SECRET = "s3cr3t-" + "x" * 30
+HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def setup():
+    fake = FakeOpenCloud()
+    fake.put_file("Familie.md", "- David (#E8C77A) <!-- id:m1 -->\n".encode())
+    client = OpenCloud("cloud.test", "david", "geheim", transport=httpx.MockTransport(fake.handler))
+    service = NotesService(client, SPACE, "David", now=lambda: datetime(2026, 12, 1, 9, 30))
+    config = Config("cloud.test", "david", "geheim", "Familie", "", "David", SECRET)
+    with TestClient(build_app(config, lambda: service), base_url="https://backup.example") as http:
+        yield http, fake
+
+
+def rpc(http, method, params=None, id=1, path=f"/{SECRET}/mcp"):
+    body = {"jsonrpc": "2.0", "id": id, "method": method}
+    if params is not None:
+        body["params"] = params
+    r = http.post(path, headers=HEADERS, content=json.dumps(body))
+    return r
+
+
+def init(http):
+    r = rpc(http, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def test_wrong_path_is_not_found(setup):
+    http, _ = setup
+    assert rpc(http, "initialize", {}, path="/falsch/mcp").status_code == 404
+    assert rpc(http, "initialize", {}, path="/mcp").status_code == 404
+    assert http.get("/health").text.startswith("ok")
+
+
+def test_tools_are_listed_with_instructions(setup):
+    http, _ = setup
+    info = init(http)
+    assert "Family List" in info["instructions"]
+    tools = {t["name"]: t for t in rpc(http, "tools/list", {}, id=2).json()["result"]["tools"]}
+    assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family"}
+    props = tools["create_note"]["inputSchema"]["properties"]
+    assert {"title", "text", "person", "attachments"} <= set(props)
+    assert tools["delete_note"]["annotations"]["destructiveHint"] is True
+
+
+def test_create_note_with_pdf_over_http(setup):
+    http, fake = setup
+    init(http)
+    r = rpc(http, "tools/call", {"name": "create_note", "arguments": {
+        "title": "Pro und Kontra Nintendo Switch",
+        "text": "Zusammenfassung: eher dafür.",
+        "attachments": [{"filename": "Pro-Kontra-Switch.pdf", "pdf_title": "Nintendo Switch – Pro und Kontra",
+                         "pdf_markdown": "## Pro\n- Gemeinsam spielen\n\n## Kontra\n- Bildschirmzeit"}],
+    }}, id=3).json()["result"]
+    assert not r.get("isError"), r
+    assert "Notiz angelegt" in r["content"][0]["text"]
+    note = parse_notes(fake.text("Notizen.md"))[0]
+    assert note.title == "Pro und Kontra Nintendo Switch" and note.by == "David"
+    assert fake.files[note.attachments[0].path].startswith(b"%PDF")
+
+    listed = rpc(http, "tools/call", {"name": "list_notes", "arguments": {}}, id=4).json()["result"]["content"][0]["text"]
+    assert note.id in listed and "Pro-Kontra-Switch.pdf" in listed
+
+
+def test_errors_reach_claude_as_text(setup):
+    http, _ = setup
+    init(http)
+    r = rpc(http, "tools/call", {"name": "create_note", "arguments": {"title": "x", "person": "Oma"}}, id=5).json()["result"]
+    assert r["isError"] is True
+    assert "Familienliste" in r["content"][0]["text"]

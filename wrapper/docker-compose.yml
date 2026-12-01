@@ -1,0 +1,16 @@
+# Family List Wrapper – Start:  docker compose up -d --build
+# Lauscht nur lokal (127.0.0.1:8765); nach außen geht es über den Reverse Proxy (Caddy/nginx).
+services:
+  family-list-wrapper:
+    build: .
+    image: family-list-wrapper:latest
+    container_name: family-list-wrapper
+    env_file: .env
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true

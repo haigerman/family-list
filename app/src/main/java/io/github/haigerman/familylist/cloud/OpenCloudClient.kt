@@ -113,7 +113,78 @@ class OpenCloudClient(
         }
     }
 
+    /**
+     * Lädt eine Datei in den Ordner [folder] (relativ zum Space, z. B. „Anhänge/k3f9x2ab“) hoch;
+     * fehlende Ordner werden angelegt. Gibt es den Namen dort schon, wird „-2“, „-3“ … angehängt –
+     * vorhandene Dateien werden nie überschrieben. Liefert den Pfad der Datei im Space.
+     */
+    fun upload(spaceUrl: String, folder: String, fileName: String, bytes: ByteArray, contentType: String): String {
+        val segments = splitPath(folder)
+        val base = fileName.substringBeforeLast('.', fileName)
+        val ext = fileName.substringAfterLast('.', "").let { if (it.isEmpty() || it == fileName) "" else ".$it" }
+        var name = fileName
+        var created = false
+        for (n in 2..50) {
+            val target = segments + name
+            var code = put(spaceUrl, target, bytes, contentType)
+            if ((code == 404 || code == 409) && !created) {
+                createFolders(spaceUrl, segments)
+                created = true
+                code = put(spaceUrl, target, bytes, contentType)
+            }
+            when (code) {
+                200, 201, 204 -> return target.joinToString("/")
+                412 -> name = "$base-$n$ext"
+                507 -> throw OpenCloudException("Der Speicherplatz in OpenCloud ist voll.")
+                else -> throw failure(code, "Hochladen")
+            }
+        }
+        throw OpenCloudException("Hochladen fehlgeschlagen: zu viele Dateien mit diesem Namen.")
+    }
+
+    /** Lädt die Datei [path] (relativ zum Space) nach [to] herunter. */
+    fun download(spaceUrl: String, path: String, to: java.io.File) {
+        execute(Request.Builder().url(child(spaceUrl, splitPath(path))).get()).use { r ->
+            if (r.code == 404) throw OpenCloudException("Die Datei gibt es in OpenCloud nicht mehr.")
+            if (r.code != 200) throw failure(r.code, "Herunterladen")
+            to.parentFile?.mkdirs()
+            val tmp = java.io.File(to.path + ".part")
+            r.body!!.byteStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            if (!tmp.renameTo(to)) {
+                to.delete()
+                tmp.renameTo(to)
+            }
+        }
+    }
+
+    /** Löscht eine Datei oder einen Ordner samt Inhalt. Gibt es ihn nicht (mehr), ist das kein Fehler. */
+    fun delete(spaceUrl: String, path: String) {
+        execute(Request.Builder().url(child(spaceUrl, splitPath(path))).delete()).use { r ->
+            if (r.code !in setOf(200, 204, 404)) throw failure(r.code, "Löschen")
+        }
+    }
+
     // ------------------------------------------------------------------
+
+    private fun put(spaceUrl: String, segments: List<String>, bytes: ByteArray, contentType: String): Int =
+        execute(
+            Request.Builder().url(child(spaceUrl, segments)).put(bytes.toRequestBody(contentType.toMediaType()))
+                .header("If-None-Match", "*"),
+        ).use { it.code }
+
+    private fun createFolders(spaceUrl: String, segments: List<String>) {
+        for (depth in 1..segments.size) {
+            val code = execute(Request.Builder().url(child(spaceUrl, segments.take(depth))).method("MKCOL", null)).use { it.code }
+            // 405: gibt es schon
+            if (code != 201 && code != 405) throw failure(code, "Ordner anlegen")
+        }
+    }
+
+    private fun child(spaceUrl: String, segments: List<String>): HttpUrl {
+        val b = spaceRoot(spaceUrl).newBuilder()
+        for (s in segments) b.addPathSegment(s)
+        return b.build()
+    }
 
     private fun etagOf(r: okhttp3.Response): String? = (r.header("ETag") ?: r.header("OC-ETag"))?.takeIf { it.isNotBlank() }
 
@@ -152,6 +223,16 @@ class OpenCloudClient(
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
+
+        /**
+         * Zerlegt einen Pfad im Space („Anhänge/k3f9x2ab/Liste.pdf“) in seine Teile. Prozent-kodierte
+         * Zeichen (von Hand geschriebene Links wie „Foto%20Laden.jpg“) werden zurückübersetzt;
+         * „..“ und „.“ fallen weg, damit kein Pfad aus dem Space herausführt.
+         */
+        fun splitPath(path: String): List<String> =
+            path.replace('\\', '/').split('/').map { seg ->
+                if (seg.contains('%')) runCatching { java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8") }.getOrDefault(seg) else seg
+            }.map { it.trim() }.filter { it.isNotEmpty() && it != "." && it != ".." }
 
         /** Ergänzt `https://`, wenn kein Schema angegeben ist, und entfernt Schrägstriche am Ende. */
         fun parseServerUrl(input: String): HttpUrl? {

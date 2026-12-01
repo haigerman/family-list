@@ -1,0 +1,6 @@
+# Fest gepinnt, damit ein Neubau auf dem Server genau das baut, was getestet wurde
+mcp==2.3.0
+httpx==0.29.0
+uvicorn==0.55.0
+fpdf2==2.9.0
+Markdown==3.11.4

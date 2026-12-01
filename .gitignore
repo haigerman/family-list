@@ -9,3 +9,9 @@ captures/
 .cxx/
 *.jks
 *.keystore
+
+# Wrapper
+wrapper/.env
+__pycache__/
+.pytest_cache/
+*.pyc

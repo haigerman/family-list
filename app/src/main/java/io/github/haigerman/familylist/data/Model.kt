@@ -8,7 +8,11 @@ enum class Doc(val file: String) {
     TASKS("Tasks.md"),
     FAMILY("Familie.md"),
     BIRTHDAYS("Geburtstage.md"),
+    NOTES("Notizen.md"),
 }
+
+/** Ordner im Space, in dem die Anhänge der Notizen liegen – je Notiz ein Unterordner. */
+const val ATTACHMENT_FOLDER = "Anhänge"
 
 data class ShopItem(
     val id: String,
@@ -40,6 +44,27 @@ data class Birthday(
     val by: String = "",
 )
 
+/** Eine Datei, die an einer Notiz hängt. [path] ist relativ zum Space, z. B. „Anhänge/k3f9x2ab/Liste.pdf“. */
+data class Attachment(val name: String, val path: String) {
+    val isImage: Boolean get() = name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif", "heic")
+    val isPdf: Boolean get() = name.lowercase().endsWith(".pdf")
+}
+
+/**
+ * Eine Notiz. Die App zeigt sie nur der Person, die sie angelegt hat ([by]) – im Space können
+ * alle sie lesen. Notizen ohne Namen (von Hand in OpenCloud geschrieben) sehen alle.
+ */
+data class Note(
+    val id: String,
+    val title: String,
+    val text: String = "",
+    val by: String = "",
+    val created: LocalDateTime? = null,
+    val attachments: List<Attachment> = emptyList(),
+) {
+    fun visibleFor(name: String): Boolean = by.isBlank() || (name.isNotBlank() && by.equals(name, ignoreCase = true))
+}
+
 data class Member(
     val id: String,
     val name: String,
@@ -52,6 +77,7 @@ data class FamilyData(
     val tasks: List<Task> = emptyList(),
     val members: List<Member> = emptyList(),
     val birthdays: List<Birthday> = emptyList(),
+    val notes: List<Note> = emptyList(),
 ) {
     fun colorOf(name: String): Int =
         members.firstOrNull { it.name.equals(name, ignoreCase = true) }?.color ?: fallbackColor(name)

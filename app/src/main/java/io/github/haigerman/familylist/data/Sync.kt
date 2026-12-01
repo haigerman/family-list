@@ -13,6 +13,7 @@ object Sync {
         Doc.TASKS -> FamilyData(tasks = Markdown.parseTasks(text.orEmpty()))
         Doc.FAMILY -> FamilyData(members = Markdown.parseFamily(text.orEmpty()))
         Doc.BIRTHDAYS -> FamilyData(birthdays = Markdown.parseBirthdays(text.orEmpty()))
+        Doc.NOTES -> FamilyData(notes = Markdown.parseNotes(text.orEmpty()))
     }
 
     fun write(doc: Doc, data: FamilyData): String = when (doc) {
@@ -20,6 +21,7 @@ object Sync {
         Doc.TASKS -> Markdown.writeTasks(data.tasks)
         Doc.FAMILY -> Markdown.writeFamily(data.members)
         Doc.BIRTHDAYS -> Markdown.writeBirthdays(data.birthdays)
+        Doc.NOTES -> Markdown.writeNotes(data.notes)
     }
 
     /**

@@ -1,0 +1,166 @@
+"""
+Was der Wrapper mit dem Space tut: Notizen lesen, anlegen, ergänzen, löschen und Anhänge ablegen.
+
+Geschrieben wird wie in der App (data/Sync.kt): neuesten Stand holen, nur die eigene Änderung
+anwenden, mit ETag-Prüfung speichern – kommt jemand dazwischen, neu lesen und wiederholen.
+So gehen weder Notizen aus der App noch gleichzeitige Änderungen verloren.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Callable
+
+from .notes import ATTACHMENT_FOLDER, FILE, Attachment, Note, new_id, parse_notes, safe_file_name, with_title_fallback, write_notes
+from .opencloud import Conflict, OpenCloud, OpenCloudError, split_path
+
+FAMILY_FILE = "Familie.md"
+
+
+@dataclass(frozen=True)
+class FileInput:
+    """Ein Anhang, der hochgeladen werden soll."""
+    name: str
+    data: bytes
+    content_type: str
+
+
+class NotesService:
+    def __init__(self, cloud: OpenCloud, space_url: str, default_person: str, *, now: Callable[[], datetime] = datetime.now):
+        self.cloud = cloud
+        self.space_url = space_url
+        self.default_person = default_person.strip()
+        self.now = now
+
+    # ------------------------------------------------------------ Lesen
+
+    def family(self) -> list[str]:
+        """Die Namen aus Familie.md (dort trägt sich jeder ein, der die App eingerichtet hat)."""
+        text, _ = self.cloud.read(self.space_url, FAMILY_FILE)
+        names = []
+        for line in (text or "").splitlines():
+            m = re.match(r"^ ?[-*+]\s+(.*)$", line.rstrip())
+            if not m:
+                continue
+            name = re.sub(r"<!--.*?-->", "", m.group(1))
+            name = re.sub(r"\s*\(#[0-9a-fA-F]{6}\)\s*$", "", name.strip()).strip()
+            if name:
+                names.append(name)
+        return names
+
+    def notes(self) -> list[Note]:
+        text, _ = self.cloud.read(self.space_url, FILE)
+        return parse_notes(text or "")
+
+    def notes_of(self, person: str | None) -> list[Note]:
+        who = self.person(person)
+        mine = [n for n in self.notes() if n.visible_for(who)]
+        return sorted(mine, key=lambda n: n.created or datetime.min, reverse=True)
+
+    def find(self, note_id: str, person: str | None = None) -> Note:
+        for n in self.notes_of(person):
+            if n.id == note_id.strip():
+                return n
+        raise OpenCloudError(f"Keine Notiz mit der Kennung „{note_id}“ gefunden (für {self.person(person)}).")
+
+    def person(self, person: str | None) -> str:
+        """Für wen die Notiz ist – sie erscheint in der App nur bei dieser Person."""
+        who = (person or self.default_person).strip()
+        if not who:
+            raise OpenCloudError("Keine Person angegeben, und im Wrapper ist keine Standard-Person (NOTE_OWNER) eingestellt.")
+        family = self.family()
+        for name in family:
+            if name.lower() == who.lower():
+                return name
+        if family:
+            raise OpenCloudError(f"„{who}“ steht nicht in der Familienliste. Möglich: {', '.join(family)}.")
+        return who
+
+    # ------------------------------------------------------------ Ändern
+
+    def create(self, title: str, text: str, person: str | None, files: list[FileInput]) -> Note:
+        who = self.person(person)
+        note_id = new_id()
+        attachments = self._upload(note_id, files)
+        note = Note(
+            id=note_id, title=with_title_fallback(title, text), text=text.strip("\n"), by=who,
+            created=self.now().replace(second=0, microsecond=0), attachments=tuple(attachments),
+        )
+        try:
+            self._change(lambda notes: notes + [note])
+        except Exception:
+            self._cleanup(note_id)
+            raise
+        return note
+
+    def append(self, note_id: str, text: str, person: str | None, files: list[FileInput]) -> Note:
+        current = self.find(note_id, person)
+        attachments = self._upload(current.id, files)
+        result: dict[str, Note] = {}
+
+        def change(notes: list[Note]) -> list[Note]:
+            out = []
+            for n in notes:
+                if n.id == current.id:
+                    body = n.text.rstrip("\n")
+                    if text.strip():
+                        body = (body + "\n\n" + text.strip("\n")) if body else text.strip("\n")
+                    n = replace(n, text=body, attachments=n.attachments + tuple(attachments))
+                    result["note"] = n
+                out.append(n)
+            if "note" not in result:
+                raise OpenCloudError("Die Notiz wurde inzwischen gelöscht.")
+            return out
+
+        try:
+            self._change(change)
+        except Exception:
+            for a in attachments:
+                self.cloud.delete(self.space_url, a.path)
+            raise
+        return result["note"]
+
+    def delete(self, note_id: str, person: str | None) -> Note:
+        current = self.find(note_id, person)
+        self._change(lambda notes: [n for n in notes if n.id != current.id])
+        self._cleanup(current.id)
+        return current
+
+    # ------------------------------------------------------------
+
+    def _upload(self, note_id: str, files: list[FileInput]) -> list[Attachment]:
+        done: list[Attachment] = []
+        try:
+            for f in files:
+                path = self.cloud.upload(self.space_url, f"{ATTACHMENT_FOLDER}/{note_id}", safe_file_name(f.name), f.data, f.content_type)
+                done.append(Attachment(path.rsplit("/", 1)[-1], path))
+        except Exception:
+            for a in done:
+                self.cloud.delete(self.space_url, a.path)
+            raise
+        return done
+
+    def _cleanup(self, note_id: str) -> None:
+        # nur der Anhang-Ordner dieser Notiz – nie etwas anderes im Space
+        parts = split_path(f"{ATTACHMENT_FOLDER}/{note_id}")
+        if len(parts) == 2 and parts[0] == ATTACHMENT_FOLDER:
+            try:
+                self.cloud.delete(self.space_url, "/".join(parts))
+            except OpenCloudError:
+                pass
+
+    def _change(self, mutate: Callable[[list[Note]], list[Note]]) -> None:
+        for _ in range(5):
+            text, etag = self.cloud.read(self.space_url, FILE)
+            notes = parse_notes(text or "")
+            new_text = write_notes(mutate(notes))
+            if new_text == text:
+                return
+            try:
+                self.cloud.write(self.space_url, FILE, new_text, etag, create=text is None)
+                return
+            except Conflict:
+                continue
+        raise OpenCloudError("Notizen.md wird gerade von zu vielen gleichzeitig geändert – bitte gleich noch einmal versuchen.")

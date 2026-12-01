@@ -28,3 +28,34 @@ jobs:
           name: family-list-screens
           path: app/build/screens/
           if-no-files-found: ignore
+
+  wrapper:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wrapper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Tests
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          pip install -r requirements-dev.txt
+          python -m pytest -q
+      - name: Docker-Image bauen und starten
+        run: |
+          docker build -t family-list-wrapper:ci .
+          docker run -d --name w -p 8765:8000 --read-only --tmpfs /tmp \
+            -e OPENCLOUD_URL=cloud.example.com -e OPENCLOUD_USER=ci -e OPENCLOUD_TOKEN=x \
+            -e OPENCLOUD_SPACE=Familie -e NOTE_OWNER=David -e WRAPPER_SECRET=ci-secret-0123456789abcdef \
+            family-list-wrapper:ci
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8765/health && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/mcp)" = 404
+          curl -fs -X POST -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            http://127.0.0.1:8765/ci-secret-0123456789abcdef/mcp | grep -q '"Family List"'
+          # PDF mit Kursivschrift aus dem Image (fonts-dejavu-extra)
+          docker exec w python -c "from familylist_wrapper.pdf import render, _font; assert _font('DejaVuSans-Oblique.ttf'); assert render('Größe ✔', '*kursiv* **fett** €').startswith(b'%PDF')"
+          docker logs w

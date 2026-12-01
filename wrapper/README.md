@@ -1,0 +1,149 @@
+# Family List Wrapper
+
+Ein kleiner Server, über den **Claude** Notizen in der Family List ablegen kann – direkt aus
+einem Chat in claude.ai oder der Claude-App. Er spricht das *Model Context Protocol* (MCP) und
+wird in Claude als **eigener Connector** eingebunden. Die Notizen landen in `Notizen.md` im
+OpenCloud-Space, Anhänge im Ordner `Anhänge/<Notiz>/` – und erscheinen in der App unter
+**Notizen**, bei der Person, der die Notiz gehört.
+
+Beispiele im Chat:
+
+- „Leg mir eine Notiz an: Reifenwechsel bis Ende Oktober, Termin bei Autohaus Maier.“
+- „Erstelle mir eine Pro- und Kontra-Liste zur Anschaffung einer Nintendo Switch als PDF, leg sie
+  in der OpenCloud ab und mach mir eine Notiz dazu.“ – Claude schreibt den Inhalt, der Wrapper
+  setzt daraus ein sauberes A4-PDF und hängt es an die Notiz.
+- „Häng dieses Foto an meine Notiz ‚Baumarkt‘.“
+- „Was steht in meinen Notizen zum Thema Urlaub?“
+
+## Werkzeuge
+
+| Werkzeug | Zweck |
+|---|---|
+| `create_note` | Notiz anlegen – Titel, Text (Markdown), optional Anhänge und Person |
+| `append_to_note` | Text und/oder Anhänge an eine vorhandene Notiz anhängen |
+| `list_notes` | Notizen einer Person auflisten (neueste zuerst) |
+| `read_note` | Eine Notiz vollständig lesen |
+| `delete_note` | Notiz samt Anhängen löschen (nur auf ausdrücklichen Wunsch) |
+| `list_family` | Namen aus `Familie.md` – gültige Werte für „Person“ |
+
+Ein Anhang hat genau eine Quelle:
+
+- `pdf_markdown` – Markdown, aus dem der Server ein PDF macht (Überschriften, Listen, Tabellen,
+  fett/kursiv, Zitate). Das ist der Normalfall für alles, was Claude selbst schreibt.
+- `content_base64` – die Datei selbst, Base64-kodiert (z. B. ein Foto aus dem Chat).
+- `url` – eine öffentliche Web-Adresse, von der der Server die Datei lädt (nur öffentliche
+  Adressen; das eigene Netz des Servers ist gesperrt).
+
+Höchstens 25 MB je Anhang. Vorhandene Dateien werden nie überschrieben (gleicher Name → `-2`).
+
+## Wem gehört eine Notiz?
+
+Eine Notiz zeigt die App nur der Person an, die in ihr steht (`von:` in `Notizen.md`). Ohne
+Angabe nimmt der Wrapper `NOTE_OWNER` aus der `.env`. Sagt man im Chat „… für Anna“, setzt
+Claude die Person – erlaubt sind nur Namen aus `Familie.md` (dort trägt sich jeder ein, der die
+App eingerichtet hat).
+
+## Einrichtung auf backup.winterkind.me
+
+Voraussetzungen: Docker mit Compose-Plugin, `git`, und ein Webserver mit HTTPS für den Host
+(Caddy oder nginx) – oder Port 80/443 frei, dann bringt der Wrapper Caddy selbst mit.
+
+```bash
+git clone https://github.com/haigerman/family-list.git
+```
+
+```bash
+cd family-list/wrapper && cp .env.example .env && chmod 600 .env
+```
+
+`.env` ausfüllen (`nano .env`):
+
+| Variable | Inhalt |
+|---|---|
+| `OPENCLOUD_URL` | Adresse der OpenCloud, wie in der App |
+| `OPENCLOUD_USER`, `OPENCLOUD_TOKEN` | Benutzer und **App-Token** (OpenCloud → Einstellungen → App-Tokens → Neu). Der Benutzer braucht Vollzugriff auf den Space. |
+| `OPENCLOUD_SPACE` | Name des Space der Family List (oder `OPENCLOUD_SPACE_URL` mit der WebDAV-Adresse) |
+| `NOTE_OWNER` | Standard-Person, genau wie der Name in der App, z. B. `David` |
+| `WRAPPER_SECRET` | Geheimer Teil der Connector-Adresse, erzeugen mit `openssl rand -hex 24` |
+
+Bauen und starten:
+
+```bash
+docker compose up -d --build
+```
+
+Einrichtung prüfen (ändert nichts, zeigt Space, Familie und Anzahl Notizen):
+
+```bash
+docker compose run --rm family-list-wrapper python -m familylist_wrapper.check
+```
+
+Der Wrapper lauscht nur lokal auf `127.0.0.1:8765`. Nach außen geht er über den Webserver unter
+`https://backup.winterkind.me/family-list/…`:
+
+- **nginx läuft schon:** den Block aus `nginx-family-list.conf` in den `server`-Block von
+  `backup.winterkind.me` übernehmen, dann `sudo nginx -t && sudo systemctl reload nginx`.
+- **Caddy läuft schon:** den `handle_path`-Block aus `Caddyfile` übernehmen und
+  `family-list-wrapper:8000` durch `127.0.0.1:8765` ersetzen.
+- **Noch kein Webserver:** Caddy aus dem Paket mitstarten – er holt sich das Zertifikat selbst:
+
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d --build
+  ```
+
+  Bei Oracle Cloud müssen Port 80 und 443 dafür offen sein: in der **Security List** des VCN
+  (Ingress-Regeln) *und* in der Firewall der VM (Oracle-Ubuntu-Images sperren sie mit iptables),
+  z. B. `sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -j ACCEPT` und
+  `sudo netfilter-persistent save`.
+
+Test von außen (muss `ok` liefern):
+
+```bash
+curl https://backup.winterkind.me/family-list/health
+```
+
+**Aktualisieren** (nach einem neuen Release der Family List):
+
+```bash
+cd family-list/wrapper && ./update.sh
+```
+
+## In Claude einbinden
+
+1. claude.ai → **Einstellungen → Connectors → Eigenen Connector hinzufügen**.
+2. Name: `Family List`, URL:
+   `https://backup.winterkind.me/family-list/<WRAPPER_SECRET>/mcp`
+3. Speichern. Im Chat über das Werkzeug-Menü den Connector **Family List** aktivieren.
+
+Der Connector gilt für das ganze Claude-Konto – auch in der App am Handy.
+
+## Sicherheit
+
+- Zugang nur über die geheime Adresse; alles andere liefert 404. Die Adresse wie ein Passwort
+  behandeln. Wird sie bekannt: neues `WRAPPER_SECRET` setzen, `docker compose up -d`, Connector
+  in Claude mit der neuen Adresse neu anlegen.
+- Der Wrapper schreibt keine Zugriffsprotokolle (der Pfad enthält das Geheimnis); auch die
+  mitgelieferten Proxy-Vorlagen schalten sie für diesen Pfad ab.
+- Der App-Token liegt nur in der `.env` auf dem Server (Rechte `600`), nie im Git.
+- Der Container läuft als normaler Benutzer mit schreibgeschütztem Dateisystem.
+- Gelöscht wird nur im Ordner `Anhänge/<Notiz>` und nur auf ausdrücklichen Wunsch.
+
+## Entwicklung
+
+```bash
+cd wrapper && pip install -r requirements-dev.txt && python -m pytest -q
+```
+
+Die Tests laufen gegen einen nachgebauten OpenCloud-Space und prüfen auch den ganzen Weg über
+HTTP, wie Claude ihn nimmt. Das Notizformat ist in `spec/notizen-beispiel.md` festgehalten –
+App (Kotlin) und Wrapper (Python) testen beide gegen genau diese Datei.
+
+| Datei | Aufgabe |
+|---|---|
+| `familylist_wrapper/server.py` | MCP-Server, Werkzeuge, geheimer Pfad, Start |
+| `familylist_wrapper/service.py` | Notizen anlegen/ergänzen/löschen mit ETag-Prüfung |
+| `familylist_wrapper/notes.py` | Liest und schreibt `Notizen.md` (wie die App) |
+| `familylist_wrapper/opencloud.py` | WebDAV und Graph-API der OpenCloud |
+| `familylist_wrapper/inputs.py` | Anhänge annehmen: Base64, Web-Adresse, Markdown → PDF |
+| `familylist_wrapper/pdf.py` | Markdown → A4-PDF |
+| `familylist_wrapper/check.py` | Prüft die Einrichtung |

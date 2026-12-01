@@ -68,10 +68,31 @@ object Store {
         synchronized(lock) {
             pending = pending + ops
             savePending()
+            // gelöschte Notizen nehmen ihren Anhang-Ordner mit
+            val folders = ops.filterIsInstance<NoteDelete>().flatMap { it.ids }.map { "$ATTACHMENT_FOLDER/$it" }
+            if (folders.isNotEmpty()) addTrash(folders)
         }
         publish()
         Reminders.refresh(context, _data.value)
         requestSync()
+    }
+
+    /**
+     * Anhänge, die im Space gelöscht werden sollen (entfernt, Notiz gelöscht, Hochladen
+     * abgebrochen). Die Liste überlebt einen Neustart ohne Netz; abgearbeitet wird beim Abgleich.
+     */
+    fun trash(paths: List<String>) {
+        if (paths.isEmpty()) return
+        synchronized(lock) { addTrash(paths) }
+        requestSync()
+    }
+
+    private fun addTrash(paths: List<String>) {
+        // nur im Anhang-Ordner wird gelöscht – nie etwas anderes im Space
+        val safe = paths.map { OpenCloudClient.splitPath(it) }
+            .filter { it.size >= 2 && it[0] == ATTACHMENT_FOLDER }.map { it.joinToString("/") }
+        val now = prefs.getStringSet("trash", emptySet()).orEmpty()
+        prefs.edit().putStringSet("trash", now + safe).apply()
     }
 
     /** Abgleich anstoßen, ohne auf das Ergebnis zu warten. */
@@ -116,7 +137,7 @@ object Store {
             // Namen geändert: die eigenen Zuordnungen ziehen mit
             val published = prefs.getString("publishedName", "").orEmpty()
             if (config.name.isNotBlank() && published != config.name) {
-                if (published.isNotBlank()) pending = pending + TaskRetag(published, config.name)
+                if (published.isNotBlank()) pending = pending + TaskRetag(published, config.name) + NoteRetag(published, config.name)
                 savePending()
                 prefs.edit().putString("publishedName", config.name).apply()
             }
@@ -137,6 +158,26 @@ object Store {
                 prefs.edit().putString("etag_${doc.name}", state.etag).apply()
             }
         }
+        // erst jetzt löschen: die Notizen verweisen nicht mehr auf diese Dateien
+        val trash = synchronized(lock) { prefs.getStringSet("trash", emptySet()).orEmpty().toList() }
+        val linked = synchronized(lock) {
+            FamilyData(notes = Markdown.parseNotes(cache[Doc.NOTES]?.text.orEmpty())).apply(pending).notes
+                .flatMap { n -> n.attachments.map { OpenCloudClient.splitPath(it.path).joinToString("/") } }
+        }
+        for (path in trash) {
+            // hängt die Datei (wieder) an einer Notiz, bleibt sie
+            val done = try {
+                if (linked.none { it == path || it.startsWith("$path/") }) client.delete(config.spaceUrl, path)
+                true
+            } catch (e: java.io.IOException) {
+                // ohne Netz beim nächsten Abgleich noch einmal; abgelehnt (z. B. keine Rechte): aufgeben –
+                // ein liegengebliebener Anhang darf den Abgleich der Listen nie blockieren
+                e.cause !is java.io.IOException
+            }
+            if (done) synchronized(lock) {
+                prefs.edit().putStringSet("trash", prefs.getStringSet("trash", emptySet()).orEmpty() - path).apply()
+            }
+        }
     }
 
     private fun cacheFile(doc: Doc) = File(context.filesDir, doc.file)
@@ -152,6 +193,7 @@ object Store {
                 tasks = Markdown.parseTasks(cache[Doc.TASKS]?.text.orEmpty()),
                 members = Markdown.parseFamily(cache[Doc.FAMILY]?.text.orEmpty()),
                 birthdays = Markdown.parseBirthdays(cache[Doc.BIRTHDAYS]?.text.orEmpty()),
+                notes = Markdown.parseNotes(cache[Doc.NOTES]?.text.orEmpty()),
             )
             base.apply(pending) to pending.size
         }

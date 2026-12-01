@@ -26,6 +26,12 @@ data class TaskRetag(val old: String, val new: String) : Op { override val doc g
 
 data class MemberPut(val member: Member) : Op { override val doc get() = Doc.FAMILY }
 
+/** Neue Notiz; gibt es die Kennung schon, werden Titel, Text und Anhänge ersetzt (Ersteller und Datum bleiben). */
+data class NotePut(val note: Note) : Op { override val doc get() = Doc.NOTES }
+data class NoteDelete(val ids: List<String>) : Op { override val doc get() = Doc.NOTES }
+/** Name geändert: die eigenen Notizen ziehen mit, sonst wären sie in der App nicht mehr zu sehen. */
+data class NoteRetag(val old: String, val new: String) : Op { override val doc get() = Doc.NOTES }
+
 /** Neuer Geburtstag; gibt es die Kennung schon, wird er ersetzt. */
 data class BirthdayPut(val birthday: Birthday) : Op { override val doc get() = Doc.BIRTHDAYS }
 data class BirthdayDelete(val ids: List<String>) : Op { override val doc get() = Doc.BIRTHDAYS }
@@ -51,6 +57,11 @@ fun FamilyData.apply(op: Op): FamilyData = when (op) {
         if (birthdays.any { it.id == op.birthday.id }) copy(birthdays = birthdays.map { if (it.id == op.birthday.id) op.birthday.copy(by = it.by) else it })
         else copy(birthdays = birthdays + op.birthday)
     is BirthdayDelete -> copy(birthdays = birthdays.filter { it.id !in op.ids })
+    is NotePut ->
+        if (notes.any { it.id == op.note.id }) copy(notes = notes.map { if (it.id == op.note.id) op.note.copy(by = it.by, created = it.created ?: op.note.created) else it })
+        else copy(notes = notes + op.note)
+    is NoteDelete -> copy(notes = notes.filter { it.id !in op.ids })
+    is NoteRetag -> copy(notes = notes.map { if (it.by.equals(op.old, ignoreCase = true)) it.copy(by = op.new) else it })
     is MemberPut -> {
         val m = op.member
         // derselbe Name auf einem neu eingerichteten Gerät ersetzt den alten Eintrag
@@ -90,6 +101,13 @@ object OpCodec {
                 put("day", op.birthday.day); put("year", op.birthday.year ?: 0); put("by", op.birthday.by)
             }
             is BirthdayDelete -> { put("t", "birthdayDelete"); put("ids", JSONArray(op.ids)) }
+            is NotePut -> {
+                put("t", "notePut"); put("id", op.note.id); put("title", op.note.title); put("text", op.note.text); put("by", op.note.by)
+                put("created", op.note.created?.toString() ?: "")
+                put("files", JSONArray().apply { op.note.attachments.forEach { put(JSONObject().put("name", it.name).put("path", it.path)) } })
+            }
+            is NoteDelete -> { put("t", "noteDelete"); put("ids", JSONArray(op.ids)) }
+            is NoteRetag -> { put("t", "noteRetag"); put("old", op.old); put("new", op.new) }
             is MemberPut -> { put("t", "memberPut"); put("id", op.member.id); put("text", op.member.name); put("color", op.member.color) }
         }
     }
@@ -120,6 +138,17 @@ object OpCodec {
             )
         )
         "birthdayDelete" -> BirthdayDelete(strings(o, "ids"))
+        "notePut" -> NotePut(
+            Note(
+                o.getString("id"), o.optString("title"), o.optString("text"), o.optString("by"),
+                o.optString("created").takeIf { it.isNotEmpty() }?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() },
+                o.optJSONArray("files")?.let { arr ->
+                    (0 until arr.length()).map { arr.getJSONObject(it).let { f -> Attachment(f.optString("name"), f.optString("path")) } }
+                } ?: emptyList(),
+            )
+        )
+        "noteDelete" -> NoteDelete(strings(o, "ids"))
+        "noteRetag" -> NoteRetag(o.optString("old"), o.optString("new"))
         "memberPut" -> MemberPut(Member(o.getString("id"), o.optString("text"), o.optInt("color")))
         else -> null
     }

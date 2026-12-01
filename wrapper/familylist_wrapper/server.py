@@ -1,0 +1,213 @@
+"""
+Der MCP-Server: macht die Notizen der Family List für Claude erreichbar. In claude.ai als
+eigener Connector eingebunden, kann Claude in jedem Chat Notizen anlegen, ergänzen und lesen –
+samt Anhängen (fertige PDFs aus Markdown, Fotos, Dateien aus dem Netz).
+
+Zugang nur über den geheimen Pfad: https://<host>/<WRAPPER_SECRET>/mcp
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from typing import Annotated, Callable
+
+import anyio
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+
+from . import __version__
+from .inputs import AttachmentInput, to_file
+from .notes import Note
+from .opencloud import OpenCloud, OpenCloudError
+from .service import NotesService
+
+log = logging.getLogger("familylist_wrapper")
+
+INSTRUCTIONS = """\
+Family List is the family's shared app (shopping list, tasks, birthdays, notes). These tools
+manage the NOTES of one family member. Notes live in a shared OpenCloud space as Markdown and
+appear in the Android app – only for the person who owns the note.
+
+Use them when the user dictates something to keep ("schreib mir auf …", "merk dir …",
+"leg eine Notiz an …") or gives a work order whose result should be filed
+("erstelle eine Pro- und Kontra-Liste als PDF und leg sie als Notiz ab").
+
+- Write note titles and text in the user's language (usually German). Markdown is fine in the text.
+- For documents you write yourself, attach them with `pdf_markdown`: the server typesets a clean
+  A4 PDF. Put the full content in the PDF and a short summary in the note text.
+- `person` defaults to the wrapper's owner. Only set it when the user names someone else; valid
+  names come from `list_family`.
+- After creating a note, tell the user its title and attachment names briefly.
+"""
+
+
+@dataclass(frozen=True)
+class Config:
+    opencloud_url: str
+    user: str
+    token: str
+    space: str
+    space_url: str
+    owner: str
+    secret: str
+    port: int = 8000
+
+    @staticmethod
+    def from_env() -> "Config":
+        def need(name: str) -> str:
+            value = os.environ.get(name, "").strip()
+            if not value:
+                raise SystemExit(f"Umgebungsvariable {name} fehlt – siehe wrapper/.env.example")
+            return value
+
+        secret = need("WRAPPER_SECRET")
+        if len(secret) < 24 or not secret.replace("-", "").replace("_", "").isalnum():
+            raise SystemExit("WRAPPER_SECRET muss mindestens 24 Zeichen lang sein (nur Buchstaben, Ziffern, - und _). Tipp: openssl rand -hex 24")
+        space = os.environ.get("OPENCLOUD_SPACE", "").strip()
+        space_url = os.environ.get("OPENCLOUD_SPACE_URL", "").strip()
+        if not space and not space_url:
+            raise SystemExit("OPENCLOUD_SPACE (Name des Space) oder OPENCLOUD_SPACE_URL setzen.")
+        return Config(
+            opencloud_url=need("OPENCLOUD_URL"), user=need("OPENCLOUD_USER"), token=need("OPENCLOUD_TOKEN"),
+            space=space, space_url=space_url, owner=os.environ.get("NOTE_OWNER", "").strip(), secret=secret,
+            port=int(os.environ.get("PORT", "8000")),
+        )
+
+
+def service_factory(config: Config) -> Callable[[], NotesService]:
+    """Verbindet sich beim ersten Aufruf (so startet der Server auch, wenn OpenCloud gerade fehlt)."""
+    lock = threading.Lock()
+    cached: dict[str, NotesService] = {}
+
+    def get() -> NotesService:
+        with lock:
+            if "s" not in cached:
+                cloud = OpenCloud(config.opencloud_url, config.user, config.token)
+                url = config.space_url or cloud.find_space(config.space).webdav_url
+                cached["s"] = NotesService(cloud, url, config.owner)
+            return cached["s"]
+
+    return get
+
+
+def _describe(n: Note, *, full: bool = False) -> str:
+    lines = [f"[{n.id}] {n.title}" + (f" — {n.created:%d.%m.%Y %H:%M}" if n.created else "") + (f" (für {n.by})" if n.by else "")]
+    if full and n.text:
+        lines.append(n.text)
+    elif n.text:
+        first = n.text.strip().splitlines()[0]
+        lines.append("  " + (first[:120] + ("…" if len(first) > 120 else "")))
+    for a in n.attachments:
+        lines.append(f"  📎 {a.name}  ({a.path})")
+    return "\n".join(lines)
+
+
+Person = Annotated[str | None, Field(description="Family member who owns the note (only they see it in the app). Default: the wrapper's owner.")]
+Files = Annotated[list[AttachmentInput] | None, Field(description="Optional attachments (PDF from Markdown, base64 file, or URL).")]
+
+
+def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
+    mcp = MCPServer(name="Family List", instructions=INSTRUCTIONS, version=__version__)
+
+    async def run(fn):
+        try:
+            return await anyio.to_thread.run_sync(fn)
+        except OpenCloudError as e:
+            raise ToolError(str(e)) from e
+
+    @mcp.tool(annotations=ToolAnnotations(title="Notiz anlegen", destructiveHint=False, idempotentHint=False))
+    async def create_note(
+        title: Annotated[str, Field(description="Short title, e.g. 'Pro und Kontra Nintendo Switch'.")],
+        text: Annotated[str, Field(description="Note body in Markdown. May be empty if the attachments say it all.")] = "",
+        person: Person = None,
+        attachments: Files = None,
+    ) -> str:
+        """Create a new note in the Family List (optionally with attachments). Returns the note with its id."""
+        def go() -> str:
+            files = [to_file(a) for a in (attachments or [])]
+            note = get_service().create(title, text, person, files)
+            return "Notiz angelegt:\n" + _describe(note)
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Notiz ergänzen", destructiveHint=False, idempotentHint=False))
+    async def append_to_note(
+        note_id: Annotated[str, Field(description="Id of the note (from list_notes or create_note).")],
+        text: Annotated[str, Field(description="Markdown text appended as a new paragraph. May be empty.")] = "",
+        attachments: Files = None,
+        person: Person = None,
+    ) -> str:
+        """Add text and/or attachments to an existing note."""
+        def go() -> str:
+            files = [to_file(a) for a in (attachments or [])]
+            return "Notiz ergänzt:\n" + _describe(get_service().append(note_id, text, person, files))
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Notizen auflisten", readOnlyHint=True))
+    async def list_notes(person: Person = None) -> str:
+        """List the notes of a family member, newest first, with id, date, first line and attachments."""
+        def go() -> str:
+            notes = get_service().notes_of(person)
+            return "\n\n".join(_describe(n) for n in notes) if notes else "Keine Notizen."
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Notiz lesen", readOnlyHint=True))
+    async def read_note(note_id: Annotated[str, Field(description="Id of the note.")], person: Person = None) -> str:
+        """Read one note completely (full text and attachment list)."""
+        return await run(lambda: _describe(get_service().find(note_id, person), full=True))
+
+    @mcp.tool(annotations=ToolAnnotations(title="Notiz löschen", destructiveHint=True, idempotentHint=True))
+    async def delete_note(note_id: Annotated[str, Field(description="Id of the note to delete.")], person: Person = None) -> str:
+        """Delete a note and its attachments. Only do this when the user clearly asks for it."""
+        return await run(lambda: "Gelöscht: " + get_service().delete(note_id, person).title)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Familie", readOnlyHint=True))
+    async def list_family() -> str:
+        """Names of the family members (valid values for `person`) and the default owner."""
+        def go() -> str:
+            s = get_service()
+            names = s.family()
+            owner = f"\nStandard-Person: {s.default_person}" if s.default_person else ""
+            return ("Familie: " + ", ".join(names) if names else "Familie.md ist noch leer.") + owner
+        return await run(go)
+
+    return mcp
+
+
+def build_app(config: Config, get_service: Callable[[], NotesService] | None = None) -> Starlette:
+    mcp = build_server(get_service or service_factory(config))
+    app = mcp.streamable_http_app(
+        streamable_http_path=f"/{config.secret}/mcp",
+        stateless_http=True,
+        json_response=True,
+        # PDFs und Fotos als Base64 brauchen mehr als die üblichen 4 MB
+        max_request_body_size=40 * 1024 * 1024,
+        # Zugang regelt der geheime Pfad; hinter dem Reverse Proxy kommt der öffentliche Host an
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        host="0.0.0.0",
+    )
+
+    async def health(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(f"ok {__version__}")
+
+    app.router.routes.append(Route("/health", health))
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    config = Config.from_env()
+    log.info("Family List Wrapper %s – MCP-Endpunkt: /<WRAPPER_SECRET>/mcp, Port %s", __version__, config.port)
+    # access_log aus: die Zugriffszeilen enthielten das Geheimnis aus dem Pfad
+    uvicorn.run(build_app(config), host="0.0.0.0", port=config.port, access_log=False, proxy_headers=True, forwarded_allow_ips="*")

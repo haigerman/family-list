@@ -123,6 +123,94 @@ object Markdown {
         }
     }
 
+    // ---------------------------------------------------------------- Notizen
+    //
+    // Je Notiz eine Überschrift mit Kennung, darunter der Text (Markdown erlaubt), am Ende die
+    // Anhänge als Links. Zeilen im Text, die wie eine Überschrift oder ein Anhang aussehen,
+    // bekommen ein „\“ davor. Das Format ist in spec/notizen-beispiel.md festgehalten; der
+    // Wrapper (wrapper/) liest und schreibt es genauso.
+
+    private val NOTE_HEAD = Regex("^##\\s+(.*)$")
+    private val ATTACHMENT = Regex("^📎\\s*\\[(.+?)]\\((.+)\\)\\s*$")
+    private val CREATED: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+
+    fun parseNotes(text: String): List<Note> {
+        val ids = IdSource()
+        val notes = ArrayList<Note>()
+        var head: Line? = null
+        val body = ArrayList<String>()
+        val files = ArrayList<Attachment>()
+
+        fun finish() {
+            val h = head ?: return
+            val lines = body.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
+            notes += Note(
+                id = ids.of(h),
+                title = h.body,
+                text = lines.joinToString("\n"),
+                by = h.meta["von"].orEmpty(),
+                created = h.meta["am"]?.let { runCatching { LocalDateTime.parse(it, CREATED) }.getOrNull() },
+                attachments = files.toList(),
+            )
+            body.clear()
+            files.clear()
+        }
+
+        for (raw in text.lines()) {
+            val line = raw.trimEnd()
+            val heading = NOTE_HEAD.matchEntire(line)
+            if (heading != null) {
+                finish()
+                head = headLine(heading.groupValues[1])
+                continue
+            }
+            if (head == null) continue // Titel der Datei und alles davor
+            val file = ATTACHMENT.matchEntire(line)
+            when {
+                file != null -> files += Attachment(file.groupValues[1].trim(), file.groupValues[2].trim())
+                line.startsWith("\\#") || line.startsWith("\\📎") -> body += line.substring(1)
+                else -> body += line
+            }
+        }
+        finish()
+        return notes.filter { it.title.isNotEmpty() || it.text.isNotEmpty() || it.attachments.isNotEmpty() }
+    }
+
+    fun writeNotes(notes: List<Note>): String = buildString {
+        append("# Notizen\n")
+        for (n in notes) {
+            append("\n## ").append(oneLine(n.title).ifEmpty { "Notiz" })
+            append(meta("id" to n.id, "von" to n.by, "am" to (n.created?.format(CREATED) ?: ""))).append('\n')
+            val lines = n.text.lines().dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
+            if (lines.isNotEmpty()) {
+                append('\n')
+                for (l in lines) {
+                    val clean = l.trimEnd().replace("<!--", "").replace("-->", "")
+                    if (clean.startsWith("#") || clean.startsWith("📎")) append('\\')
+                    append(clean).append('\n')
+                }
+            }
+            if (n.attachments.isNotEmpty()) {
+                append('\n')
+                for (a in n.attachments) append("📎 [").append(a.name.replace("]", "")).append("](").append(a.path).append(")\n")
+            }
+        }
+    }
+
+    /** Eine Überschrift samt Kommentar wie eine Listenzeile lesen (Titel und Kennung). */
+    private fun headLine(text: String): Line {
+        var body = text
+        val meta = HashMap<String, String>()
+        META.find(body)?.let { c ->
+            for (pair in c.groupValues[1].trim().split(Regex("\\s+"))) {
+                val key = pair.substringBefore(':', "")
+                if (key.isNotEmpty()) meta[key] = decode(pair.substringAfter(':'))
+            }
+            body = body.removeRange(c.range)
+        }
+        return Line(false, body.trim(), meta)
+    }
+
     // ---------------------------------------------------------------- Familie
 
     fun parseFamily(text: String): List<Member> {

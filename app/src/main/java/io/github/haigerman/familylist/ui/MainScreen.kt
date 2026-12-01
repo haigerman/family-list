@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +52,7 @@ fun MainScreen(openPage: Pair<Int, Int>, onSettings: () -> Unit) {
     val config by Settings.config.collectAsStateWithLifecycle()
     val data by Store.data.collectAsStateWithLifecycle()
     val status by Store.status.collectAsStateWithLifecycle()
-    val pager = rememberPagerState(pageCount = { 3 })
+    val pager = rememberPagerState(pageCount = { 4 })
     val scope = rememberCoroutineScope()
 
     // solange die App offen ist, regelmäßig abgleichen
@@ -133,13 +137,19 @@ fun MainScreen(openPage: Pair<Int, Int>, onSettings: () -> Unit) {
                     nextBirthday?.let { if (it == 0L) "heute 🎂" else io.github.haigerman.familylist.data.Birthdays.whenLabel(it) } ?: "",
                     pager.currentPage == 2, Modifier.weight(1f),
                 ) { scope.launch { pager.animateScrollToPage(2) } }
+                val noteCount = myNotes(data, config.name).size
+                TabPill(
+                    "Notizen", when (noteCount) { 0 -> ""; 1 -> "1 Notiz"; else -> "$noteCount Notizen" },
+                    pager.currentPage == 3, Modifier.weight(1f),
+                ) { scope.launch { pager.animateScrollToPage(3) } }
             }
 
             HorizontalPager(state = pager, modifier = Modifier.weight(1f), beyondViewportPageCount = 1) { page ->
                 when (page) {
                     0 -> ShopTab(data, config.name)
                     1 -> TasksTab(data, config.name)
-                    else -> BirthdaysTab(data, config.name)
+                    2 -> BirthdaysTab(data, config.name)
+                    else -> NotesTab(data, config.name)
                 }
             }
         }
@@ -157,11 +167,17 @@ private fun TabPill(label: String, detail: String, selected: Boolean, modifier: 
             .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            label, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, color = color,
+        // vier Reiter nebeneinander: die Schrift wird bei Bedarf kleiner, statt abzuschneiden
+        BasicText(
+            label, maxLines = 1, softWrap = false,
+            style = TextStyle(color = color, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, textAlign = TextAlign.Center),
+            autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
         )
         // zweite Zeile immer da, damit alle Reiter gleich hoch sind
-        Text(detail.ifEmpty { " " }, fontSize = 11.sp, maxLines = 1, color = color.copy(alpha = 0.8f))
+        BasicText(
+            detail.ifEmpty { " " }, maxLines = 1, softWrap = false,
+            style = TextStyle(color = color.copy(alpha = 0.8f), textAlign = TextAlign.Center),
+            autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
+        )
     }
 }

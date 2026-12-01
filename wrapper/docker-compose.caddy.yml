@@ -1,0 +1,21 @@
+# Nur nötig, wenn auf dem Server noch KEIN Webserver auf Port 80/443 läuft.
+# Start:  docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d --build
+# Caddy holt sich das HTTPS-Zertifikat für den Host aus dem Caddyfile selbst.
+services:
+  caddy:
+    image: caddy:2.10
+    container_name: family-list-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - family-list-wrapper
+
+volumes:
+  caddy-data:
+  caddy-config:

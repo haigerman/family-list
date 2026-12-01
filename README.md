@@ -1,7 +1,9 @@
 # Family List
 
-Android-App für die Familie mit drei Reitern: einer gemeinsamen **Einkaufsliste**, **Tasks**
-mit Erinnerung und einem **Geburtstagskalender**. Alle Daten liegen als lesbare Markdown-Dateien in einem **OpenCloud-Space**, auf
+Android-App für die Familie mit vier Reitern: einer gemeinsamen **Einkaufsliste**, **Tasks**
+mit Erinnerung, einem **Geburtstagskalender** und persönlichen **Notizen** mit Anhängen.
+Notizen lassen sich auch aus einem Chat mit **Claude** anlegen – über den
+[Wrapper](wrapper/README.md) auf dem eigenen Server. Alle Daten liegen als lesbare Markdown-Dateien in einem **OpenCloud-Space**, auf
 den alle Familienmitglieder Zugriff haben – ein eigener Server oder ein Konto bei einem Dritten
 ist nicht nötig.
 
@@ -34,6 +36,20 @@ ist nicht nötig.
   nicht ändern oder abschalten (außer über die Android-Einstellungen des Kanals „Geburtstage“).
 - Wer am 29. Februar Geburtstag hat, wird in Nicht-Schaltjahren am 28. Februar erinnert.
 
+## Notizen
+
+- Eine Notiz sieht in der App **nur, wer sie angelegt hat**. Im Space liegen alle Notizen in
+  `Notizen.md` – dort kann sie jeder lesen, der Zugriff auf den Space hat.
+- **＋ Notiz**: Titel und Text (Markdown geht: `**fett**`, `- Liste`, `# Überschrift`).
+  **📎 Anhang hinzufügen** lädt Dateien hoch – PDFs, Fotos oder andere (bis 25 MB). Dafür braucht
+  es eine Verbindung zur OpenCloud.
+- Antippen öffnet die Notiz zum Lesen (Markdown wird dargestellt, Fotos mit Vorschau).
+  Anhänge öffnen sich mit einer passenden App (PDF-Anzeige, Galerie). **✎ Bearbeiten** ändert sie,
+  dort lassen sich Anhänge entfernen und die Notiz löschen.
+- **Aus Claude:** Mit dem [Family List Wrapper](wrapper/README.md) als Connector in Claude kann man
+  im Chat sagen „Leg mir eine Notiz an …“ oder „Erstelle eine Pro- und Kontra-Liste als PDF und
+  mach mir eine Notiz dazu“ – die Notiz erscheint samt PDF in der App.
+
 ## Einrichtung (einmalig, auf jedem Handy)
 
 In der App unter **⚙ Einstellungen**:
@@ -55,7 +71,7 @@ Benachrichtigungen.
 
 ## Die Dateien im Space
 
-Vier Dateien liegen auf der obersten Ebene des Space:
+Fünf Dateien und ein Ordner liegen auf der obersten Ebene des Space:
 
 `Einkaufsliste.md`
 ```markdown
@@ -81,6 +97,21 @@ Vier Dateien liegen auf der obersten Ebene des Space:
 - Oma Erna 🎂 14.03.1948 <!-- id:u9v8w7x6 von:David -->
 - Mia 🎂 23.11. <!-- id:y5z4a3b2 von:Anna -->
 ```
+
+`Notizen.md` – je Notiz eine Überschrift, darunter Text und Anhänge (Format:
+[`spec/notizen-beispiel.md`](spec/notizen-beispiel.md))
+```markdown
+# Notizen
+
+## Pro und Kontra Nintendo Switch <!-- id:k3f9x2ab von:David am:2026-12-01T10:15 -->
+
+Zusammenfassung: eher dafür.
+
+📎 [Pro-Kontra-Switch.pdf](Anhänge/k3f9x2ab/Pro-Kontra-Switch.pdf)
+```
+
+`Anhänge/` – je Notiz ein Unterordner mit ihren Dateien. Wird eine Notiz gelöscht, verschwindet
+auch ihr Ordner.
 
 `Familie.md`
 ```markdown
@@ -128,6 +159,9 @@ Erinnerungen; die Test-Benachrichtigung sagt, ob sie pünktlich kam. Manche Hers
 | `ui/ShopTab.kt` | Einkaufsliste |
 | `ui/TasksTab.kt`, `ui/TaskEditor.kt` | Tasks und der Dialog zum Anlegen/Ändern |
 | `ui/BirthdaysTab.kt`, `data/Birthdays.kt` | Geburtstagskalender; nächster Geburtstag, Alter, feste Erinnerungszeiten |
+| `ui/NotesTab.kt`, `data/Attachments.kt` | Notizen mit Markdown-Ansicht; Anhänge hochladen, zwischenspeichern, öffnen |
+| `wrapper/` | MCP-Server, über den Claude Notizen ablegt ([eigene Anleitung](wrapper/README.md)) |
+| `spec/notizen-beispiel.md` | Das Notizformat – App und Wrapper testen beide dagegen |
 | `ui/SettingsScreen.kt` | Name, Tag-Farbe, OpenCloud-Zugang, Space-Auswahl |
 | `data/Markdown.kt` | Liest und schreibt die Markdown-Dateien |
 | `data/Ops.kt` | Die Änderungen („abhaken“, „ergänzen“ …) und wie sie auf einen Stand angewendet werden |

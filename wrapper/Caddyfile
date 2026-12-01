@@ -1,0 +1,12 @@
+# Für docker-compose.caddy.yml. Läuft Caddy schon auf dem Server (nicht in Docker),
+# stattdessen den handle_path-Block in dessen Caddyfile übernehmen und
+# „family-list-wrapper:8000“ durch „127.0.0.1:8765“ ersetzen.
+backup.winterkind.me {
+	handle_path /family-list/* {
+		reverse_proxy family-list-wrapper:8000
+	}
+	# keine Zugriffsprotokolle: der Pfad enthält das Geheimnis
+	log {
+		output discard
+	}
+}
