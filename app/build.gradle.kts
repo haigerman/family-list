@@ -58,6 +58,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        // ScreensTest: Bilder der Bildschirme wirklich schreiben (app/build/screens/)
+        unitTests.all { it.systemProperty("roborazzi.test.record", "true") }
     }
 }
 

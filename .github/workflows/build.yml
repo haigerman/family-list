@@ -47,7 +47,7 @@ jobs:
       - name: Docker-Image bauen und starten
         run: |
           docker build -t family-list-wrapper:ci .
-          docker run -d --name w -p 8765:8000 --read-only --tmpfs /tmp \
+          docker run -d --name wrapper-ci -p 8765:8000 --read-only --tmpfs /tmp \
             -e OPENCLOUD_URL=cloud.example.com -e OPENCLOUD_USER=ci -e OPENCLOUD_TOKEN=x \
             -e OPENCLOUD_SPACE=Familie -e NOTE_OWNER=David -e WRAPPER_SECRET=ci-secret-0123456789abcdef \
             family-list-wrapper:ci
@@ -57,5 +57,5 @@ jobs:
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
             http://127.0.0.1:8765/ci-secret-0123456789abcdef/mcp | grep -q '"Family List"'
           # PDF mit Kursivschrift aus dem Image (fonts-dejavu-extra)
-          docker exec w python -c "from familylist_wrapper.pdf import render, _font; assert _font('DejaVuSans-Oblique.ttf'); assert render('Größe ✔', '*kursiv* **fett** €').startswith(b'%PDF')"
-          docker logs w
+          docker exec wrapper-ci python -c "from familylist_wrapper.pdf import render, _font; assert _font('DejaVuSans-Oblique.ttf'); assert render('Größe ✔', '*kursiv* **fett** €').startswith(b'%PDF')"
+          docker logs wrapper-ci
