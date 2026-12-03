@@ -33,13 +33,14 @@ from .inputs import AttachmentInput, to_file
 from .notes import Note
 from .opencloud import OpenCloud, OpenCloudError
 from .service import NotesService
+from .birthdays import age_on, next_date
 from .tasks import Task
 
 log = logging.getLogger("familylist_wrapper")
 
 INSTRUCTIONS = """\
 Family List is the family's shared app (shopping list, tasks, birthdays, notes). These tools
-manage NOTES and TASKS. Both live in a shared OpenCloud space as Markdown and appear in the
+manage NOTES, TASKS and BIRTHDAYS. Both live in a shared OpenCloud space as Markdown and appear in the
 Android app. A note is visible only to the person who owns it; tasks are visible to the whole family.
 
 Use them when the user dictates something to keep ("schreib mir auf …", "merk dir …",
@@ -60,6 +61,12 @@ TASKS (to-dos, optionally with a reminder push at a given time):
 - `due`: reminder time in the family's local time (German time), format "YYYY-MM-DD HH:MM".
   Resolve relative dates ("morgen", "Freitag") yourself. Reminders for others need ≥ 10 minutes lead.
 - Use a note instead when there is nothing to do, only something to keep.
+
+BIRTHDAYS (shared family birthday calendar):
+- Use `add_birthday` when the user dictates a birthday ("Omas Geburtstag ist am 14. März 1948").
+  The year is optional; leave it out if unknown – never guess it.
+- Reminders are automatic and fixed (day before 15:00, on the day 10:00, for everyone); don't
+  create a task for them.
 """
 
 
@@ -134,6 +141,9 @@ Files = Annotated[list[AttachmentInput] | None, Field(description="Optional atta
 
 Due = Annotated[str | None, Field(description="Reminder time, family's local time, 'YYYY-MM-DD HH:MM'. Omit for no reminder.")]
 Names = Annotated[list[str] | None, Field(description="Family members the task is for (from list_family). Empty = whole family.")]
+
+
+_WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
 def _parse_due(value: str | None) -> datetime | None:
@@ -248,6 +258,44 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
     async def complete_task(task_id: Annotated[str, Field(description="Id of the task (from list_tasks or create_task).")]) -> str:
         """Mark a task as done."""
         return await run(lambda: "Erledigt: " + get_service().complete_task(task_id).title)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Geburtstag eintragen", destructiveHint=False, idempotentHint=True))
+    async def add_birthday(
+        name: Annotated[str, Field(description="Whose birthday, as the family calls them, e.g. 'Oma Erna'.")],
+        day: Annotated[int, Field(description="Day of month, 1–31.")],
+        month: Annotated[int, Field(description="Month, 1–12.")],
+        year: Annotated[int | None, Field(description="Year of birth if known; omit if unknown.")] = None,
+    ) -> str:
+        """Add a birthday to the family birthday calendar. Everyone gets reminded automatically."""
+        def go() -> str:
+            s = get_service()
+            b = s.add_birthday(name, day, month, year)
+            nxt = next_date(b, s.now().date())
+            age = age_on(b, nxt)
+            return (f"Eingetragen: {b.name}, {b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
+                    + f" – nächster Geburtstag {nxt:%d.%m.%Y}" + (f", wird {age}" if age is not None else "") + ".")
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Geburtstage", readOnlyHint=True))
+    async def list_birthdays(
+        count: Annotated[int, Field(description="How many upcoming birthdays to list (0 = all).")] = 10,
+    ) -> str:
+        """List upcoming birthdays from the family calendar, the next one first, with age if the year is known."""
+        def go() -> str:
+            s = get_service()
+            today = s.now().date()
+            items = sorted(s.birthdays(), key=lambda b: (next_date(b, today) - today).days)
+            if count > 0:
+                items = items[:count]
+            lines = []
+            for b in items:
+                nxt = next_date(b, today)
+                days = (nxt - today).days
+                when = "heute" if days == 0 else "morgen" if days == 1 else f"in {days} Tagen"
+                age = age_on(b, nxt)
+                lines.append(f"{nxt:%d.%m.%Y} ({_WEEKDAYS[nxt.weekday()]}) – {b.name}" + (f", wird {age}" if age is not None else "") + f" – {when}")
+            return "\n".join(lines) if lines else "Noch keine Geburtstage eingetragen."
+        return await run(go)
 
     @mcp.tool(annotations=ToolAnnotations(title="Familie", readOnlyHint=True))
     async def list_family() -> str:

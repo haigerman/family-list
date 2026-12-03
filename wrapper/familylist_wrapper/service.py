@@ -18,6 +18,8 @@ from .notes import (
     safe_file_name, with_title_fallback, write_notes,
 )
 from .opencloud import Conflict, OpenCloud, OpenCloudError, split_path
+from .birthdays import FILE as BIRTHDAYS_FILE
+from .birthdays import Birthday, parse_birthdays, valid, write_birthdays
 from .tasks import FILE as TASKS_FILE
 from .tasks import Task, parse_tasks, write_tasks
 
@@ -242,6 +244,36 @@ class NotesService:
 
         self._change_tasks(change)
         return result["task"]
+
+    # ------------------------------------------------------------ Geburtstage
+
+    def birthdays(self) -> list[Birthday]:
+        text, _ = self.cloud.read(self.space_url, BIRTHDAYS_FILE)
+        return parse_birthdays(text or "")
+
+    def add_birthday(self, name: str, day: int, month: int, year: int | None) -> Birthday:
+        """Wie „＋ Geburtstag“ in der App; Erinnerungen (Vortag 15:00, Tag 10:00) stellt die App selbst."""
+        name = re.sub(r"\s+", " ", name.replace("<!--", "").replace("-->", "")).strip()[:40]
+        if not name:
+            raise OpenCloudError("Ein Geburtstag braucht einen Namen.")
+        today = self.now().date()
+        if year is not None and not 1900 <= year <= today.year:
+            raise OpenCloudError(f"Das Jahr {year} passt nicht (1900 bis {today.year}).")
+        if not valid(day, month, year):
+            raise OpenCloudError(f"Den {day}.{month}.{year or ''} gibt es nicht.")
+        if year is not None and (year, month, day) > (today.year, today.month, today.day):
+            raise OpenCloudError("Der Geburtstag liegt in der Zukunft.")
+        entry = Birthday(new_id(), name, month, day, year, self.default_person)
+
+        def change(items: list[Birthday]) -> list[Birthday]:
+            for b in items:
+                if b.name.lower() == name.lower():
+                    when = f"{b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
+                    raise OpenCloudError(f"{b.name} steht schon im Kalender ({when}). Ändern geht in der App.")
+            return items + [entry]
+
+        self._change_file(BIRTHDAYS_FILE, lambda text: write_birthdays(change(parse_birthdays(text))))
+        return entry
 
     # ------------------------------------------------------------ Schreiben mit ETag-Prüfung
 

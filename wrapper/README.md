@@ -17,6 +17,8 @@ Beispiele im Chat:
 - „Erinner Anna und mich morgen um 18 Uhr: Müll rausbringen.“ – legt einen **Task** an, mit
   Erinnerung für die beiden.
 - „Welche Tasks sind für mich noch offen?“
+- „Trag ein: Oma Erna hat am 14. März Geburtstag, Jahrgang 1948.“ – landet im **Geburtstagskalender**.
+- „Wer hat als Nächstes Geburtstag?“
 - „Was steht in meinen Notizen zum Thema Urlaub?“
 
 ## Werkzeuge
@@ -31,6 +33,8 @@ Beispiele im Chat:
 | `create_task` | Task anlegen – Titel, optional für wen (Namen aus der Familie), Erinnerungszeit und Notiz |
 | `list_tasks` | Offene Tasks auflisten (auf Wunsch nur für eine Person, auch erledigte) |
 | `complete_task` | Task als erledigt markieren |
+| `add_birthday` | Geburtstag eintragen – Name, Tag, Monat, optional Jahr |
+| `list_birthdays` | Die nächsten Geburtstage mit Wochentag und Alter |
 | `list_family` | Namen aus `Familie.md` – gültige Werte für „Person“ und Zuordnungen |
 
 Ein Anhang hat genau eine Quelle:
@@ -54,6 +58,13 @@ der App angelegte. Es gelten dieselben Regeln:
   Zukunft liegen und – sobald andere erinnert werden – mindestens **10 Minuten** voraus, damit der
   Task rechtzeitig auf deren Handys ankommt.
 - **Angelegt von:** der Standard-Person (`NOTE_OWNER`).
+
+## Geburtstage
+
+Einträge landen in `Geburtstage.md` und erscheinen in der App unter **Geburtstage**. Die
+Erinnerungen (Vortag 15:00, am Tag 10:00, für alle) stellt die App von selbst – wie bei Einträgen
+aus der App. Das Jahr ist freiwillig. Steht ein Name schon im Kalender, trägt der Wrapper ihn nicht
+doppelt ein; ändern oder löschen geht in der App.
 
 ## Wem gehört eine Notiz?
 
@@ -155,8 +166,8 @@ cd wrapper && pip install -r requirements-dev.txt && python -m pytest -q
 ```
 
 Die Tests laufen gegen einen nachgebauten OpenCloud-Space und prüfen auch den ganzen Weg über
-HTTP, wie Claude ihn nimmt. Die Formate sind in `spec/notizen-beispiel.md` und
-`spec/tasks-beispiel.md` festgehalten – App (Kotlin) und Wrapper (Python) testen beide gegen genau
+HTTP, wie Claude ihn nimmt. Die Formate sind in `spec/notizen-beispiel.md`,
+`spec/tasks-beispiel.md` und `spec/geburtstage-beispiel.md` festgehalten – App (Kotlin) und Wrapper (Python) testen beide gegen genau
 diese Dateien.
 
 | Datei | Aufgabe |
@@ -165,6 +176,7 @@ diese Dateien.
 | `familylist_wrapper/service.py` | Notizen anlegen/ergänzen/löschen mit ETag-Prüfung |
 | `familylist_wrapper/notes.py` | Liest und schreibt `Notizen.md` (wie die App) |
 | `familylist_wrapper/tasks.py` | Liest und schreibt `Tasks.md` (wie die App) |
+| `familylist_wrapper/birthdays.py` | Liest und schreibt `Geburtstage.md`, rechnet nächsten Geburtstag und Alter (wie die App) |
 | `familylist_wrapper/opencloud.py` | WebDAV und Graph-API der OpenCloud |
 | `familylist_wrapper/inputs.py` | Anhänge annehmen: Base64, Web-Adresse, Markdown → PDF |
 | `familylist_wrapper/pdf.py` | Markdown → A4-PDF |

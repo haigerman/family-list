@@ -68,7 +68,7 @@ def test_tools_are_listed_with_instructions(setup):
     assert "Family List" in info["instructions"]
     tools = {t["name"]: t for t in rpc(http, "tools/list", {}, id=2).json()["result"]["tools"]}
     assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family",
-                          "create_task", "list_tasks", "complete_task"}
+                          "create_task", "list_tasks", "complete_task", "add_birthday", "list_birthdays"}
     props = tools["create_note"]["inputSchema"]["properties"]
     assert {"title", "text", "person", "attachments"} <= set(props)
     assert tools["delete_note"]["annotations"]["destructiveHint"] is True
@@ -128,3 +128,25 @@ def test_tasks_over_http(setup):
     assert "Erledigt" in call("complete_task", {"task_id": task.id}, 16)["content"][0]["text"]
     assert parse_tasks(fake.text("Tasks.md"))[0].done
     assert "Müll" not in call("list_tasks", {}, 17)["content"][0]["text"]
+
+
+def test_birthdays_over_http(setup):
+    http, fake = setup
+    init(http)
+    call = lambda name, args, id: rpc(http, "tools/call", {"name": name, "arguments": args}, id=id).json()["result"]
+    from familylist_wrapper.birthdays import parse_birthdays
+
+    r = call("add_birthday", {"name": "Oma Erna", "day": 14, "month": 3, "year": 1948}, 20)
+    assert not r.get("isError"), r
+    assert "nächster Geburtstag 14.03.2027, wird 79" in r["content"][0]["text"]
+    assert not call("add_birthday", {"name": "Mia", "day": 2, "month": 12}, 21).get("isError")
+    # „heute“ ist im Test der 01.12.2026
+    assert "steht schon im Kalender" in call("add_birthday", {"name": "oma erna", "day": 1, "month": 1}, 22)["content"][0]["text"]
+    assert "gibt es nicht" in call("add_birthday", {"name": "X", "day": 29, "month": 2, "year": 2001}, 23)["content"][0]["text"]
+    assert "Zukunft" in call("add_birthday", {"name": "Baby", "day": 24, "month": 12, "year": 2026}, 24)["content"][0]["text"]
+
+    items = parse_birthdays(fake.text("Geburtstage.md"))
+    assert [(b.name, b.day, b.month, b.year, b.by) for b in items] == [("Oma Erna", 14, 3, 1948, "David"), ("Mia", 2, 12, None, "David")]
+    listed = call("list_birthdays", {}, 25)["content"][0]["text"].splitlines()
+    assert listed[0] == "02.12.2026 (Mi) – Mia – morgen"
+    assert listed[1].startswith("14.03.2027 (So) – Oma Erna, wird 79")
