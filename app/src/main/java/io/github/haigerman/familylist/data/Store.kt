@@ -68,8 +68,10 @@ object Store {
         synchronized(lock) {
             pending = pending + ops
             savePending()
-            // gelöschte Notizen nehmen ihren Anhang-Ordner mit
-            val folders = ops.filterIsInstance<NoteDelete>().flatMap { it.ids }.map { "$ATTACHMENT_FOLDER/$it" }
+            // gelöschte Notizen nehmen ihre Anhang-Ordner mit (auch die alten „Anhänge/<Kennung>“)
+            val folders = ops.filterIsInstance<NoteDelete>().flatMap { it.ids }.flatMap { id ->
+                (_data.value.notes.firstOrNull { it.id == id }?.attachmentFolders().orEmpty()) + "$ATTACHMENT_FOLDER/$id"
+            }
             if (folders.isNotEmpty()) addTrash(folders)
         }
         publish()

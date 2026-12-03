@@ -45,7 +45,7 @@ class FakeOpenCloud:
         parent = rel.rpartition("/")[0]
         m = request.method
         if m == "PROPFIND":
-            return httpx.Response(207)
+            return httpx.Response(207 if rel == "" or rel in self.folders or rel in self.files else 404)
         if m == "GET":
             if rel not in self.files:
                 return httpx.Response(404)

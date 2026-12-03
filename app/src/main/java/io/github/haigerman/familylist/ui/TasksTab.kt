@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -203,6 +204,7 @@ private fun TaskRow(task: Task, data: FamilyData, now: LocalDateTime, modifier: 
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(Card.copy(alpha = if (task.done) 0.45f else 1f))
+            .border(1.dp, TileEdge.copy(alpha = if (task.done) 0.04f else TileEdge.alpha), RoundedCornerShape(20.dp))
             .clickable(onClick = onOpen)
             .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

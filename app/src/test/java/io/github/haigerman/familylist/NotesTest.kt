@@ -10,6 +10,9 @@ import io.github.haigerman.familylist.data.NotePut
 import io.github.haigerman.familylist.data.NoteRetag
 import io.github.haigerman.familylist.data.OpCodec
 import io.github.haigerman.familylist.data.apply
+import io.github.haigerman.familylist.data.attachmentFolderName
+import io.github.haigerman.familylist.data.attachmentFolders
+import io.github.haigerman.familylist.data.linkPath
 import io.github.haigerman.familylist.ui.myNotes
 import io.github.haigerman.familylist.ui.plainPreview
 import org.junit.Assert.assertEquals
@@ -34,6 +37,10 @@ class NotesTest {
         ),
         Note("p0q1r2s3", "Baumarkt", "Schrauben 4x40", "David", LocalDateTime.of(2026, 11, 30, 18, 2)),
         Note("t1t2t3t4", "Nur ein Titel", "", "David", LocalDateTime.of(2026, 11, 29, 7, 0)),
+        Note(
+            "w5w6w7w8", "Einkauf Baumarkt", "Liste im Anhang", "David", LocalDateTime.of(2026, 12, 3, 9, 5),
+            listOf(Attachment("Liste.pdf", "Anhänge/2026-12-03%20Einkauf%20Baumarkt/Liste.pdf")),
+        ),
     )
 
     @Test fun readsTheSharedSample() = assertEquals(expected, Markdown.parseNotes(sample))
@@ -52,7 +59,7 @@ class NotesTest {
 
     @Test fun onlyTheAuthorSeesANote() {
         val data = FamilyData(notes = expected)
-        assertEquals(listOf("p0q1r2s3", "t1t2t3t4"), myNotes(data, "david").map { it.id })
+        assertEquals(listOf("w5w6w7w8", "p0q1r2s3", "t1t2t3t4"), myNotes(data, "david").map { it.id })
         assertEquals(listOf("k3f9x2ab"), myNotes(data, "Anna Maria").map { it.id })
         assertEquals(emptyList<Note>(), myNotes(data, "Mia"))
         assertEquals(emptyList<Note>(), myNotes(data, ""))
@@ -67,7 +74,7 @@ class NotesTest {
         )
         assertEquals(ops, OpCodec.decode(OpCodec.encode(ops)))
         val result = FamilyData(notes = expected).apply(ops).notes
-        assertEquals(listOf("k3f9x2ab", "p0q1r2s3", "neu"), result.map { it.id })
+        assertEquals(listOf("k3f9x2ab", "p0q1r2s3", "w5w6w7w8", "neu"), result.map { it.id })
         assertEquals("Anna", result[0].by)
         assertEquals(expected[1].copy(title = "Baumarkt Samstag"), result[1])
     }
@@ -75,6 +82,20 @@ class NotesTest {
     @Test fun pathsCannotLeaveTheSpace() {
         assertEquals(listOf("Anhänge", "x", "a.pdf"), OpenCloudClient.splitPath("/Anhänge/../x/./a.pdf").let { listOf(it[0]) + it.drop(1) })
         assertEquals(listOf("etc", "passwd"), OpenCloudClient.splitPath("../../etc/passwd"))
+    }
+
+    /** Dieselben Fälle wie test_speaking_folder_names im Wrapper. */
+    @Test fun speakingFolderNames() {
+        val at = LocalDateTime.of(2026, 12, 3, 9, 5)
+        assertEquals("2026-12-03 Pro Kontra Nintendo Switch", attachmentFolderName("Pro & Kontra: Nintendo Switch?", at))
+        assertEquals("2026-12-03 Notiz", attachmentFolderName("  ../..  ", at))
+        assertEquals("2026-12-03 Übersicht Größen für Möbel", attachmentFolderName("Übersicht Größen für Möbel", at))
+        assertEquals(11 + 60, attachmentFolderName("x".repeat(200), at).length)
+        val path = "Anhänge/2026-12-03 Einkauf (2)/Liste.pdf"
+        assertEquals("Anhänge/2026-12-03%20Einkauf%20%282%29/Liste.pdf", linkPath(path))
+        assertEquals(listOf("Anhänge", "2026-12-03 Einkauf (2)", "Liste.pdf"), OpenCloudClient.splitPath(linkPath(path)))
+        assertEquals(setOf("Anhänge/2026-12-03 Einkauf Baumarkt"), expected[3].attachmentFolders())
+        assertEquals(setOf("Anhänge/k3f9x2ab"), expected[0].attachmentFolders())
     }
 
     @Test fun previewWithoutMarkdown() {

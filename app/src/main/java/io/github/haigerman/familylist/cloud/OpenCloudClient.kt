@@ -157,6 +157,16 @@ class OpenCloudClient(
         }
     }
 
+    /** Gibt es diese Datei oder diesen Ordner im Space? */
+    fun exists(spaceUrl: String, path: String): Boolean =
+        execute(Request.Builder().url(child(spaceUrl, splitPath(path))).method("PROPFIND", null).header("Depth", "0")).use { r ->
+            when (r.code) {
+                200, 207 -> true
+                404 -> false
+                else -> throw failure(r.code, "Prüfen")
+            }
+        }
+
     /** Löscht eine Datei oder einen Ordner samt Inhalt. Gibt es ihn nicht (mehr), ist das kein Fehler. */
     fun delete(spaceUrl: String, path: String) {
         execute(Request.Builder().url(child(spaceUrl, splitPath(path))).delete()).use { r ->

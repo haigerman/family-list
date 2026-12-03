@@ -1,5 +1,6 @@
 package io.github.haigerman.familylist.ui
 
+import androidx.compose.foundation.BorderStroke
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -139,7 +140,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 SectionLabel("Ich")
-                Surface(color = Card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         OutlinedTextField(
                             value = nameInput,
@@ -183,7 +184,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
 
                 SectionLabel("OpenCloud")
-                Surface(color = Card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         OutlinedTextField(
                             value = config.serverUrl,
@@ -227,7 +228,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
 
                 SectionLabel("Space für die Listen")
-                Surface(color = Card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
                             "In diesem Space liegen Einkaufsliste und Tasks der Familie. Alle wählen denselben Space; den Zugriff darauf vergibt der Admin in OpenCloud.",
@@ -284,7 +285,7 @@ fun SettingsScreen(onBack: () -> Unit) {
 
                 if (data.members.isNotEmpty()) {
                     SectionLabel("Familie")
-                    Surface(color = Card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 for (m in data.members) TagChip(m.name, m.color, large = true)
@@ -295,7 +296,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
 
                 SectionLabel("Erinnerungen")
-                Surface(color = Card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Check(canNotify, "Benachrichtigungen sind erlaubt", "Benachrichtigungen sind nicht erlaubt")
                         if (!canNotify && Build.VERSION.SDK_INT >= 33) {

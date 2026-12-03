@@ -7,8 +7,10 @@ import androidx.compose.ui.graphics.Color
 
 val Night = Color(0xFF0F1A24)
 val DeepTeal = Color(0xFF123238)
-val Card = Color(0xFF18282F)
-val CardOn = Color(0xFF1E3A3E)
+// Kacheln: deutlich heller als der Hintergrund (auch unten im Petrol), dazu eine feine helle Kante
+val Card = Color(0xFF213A42)
+val CardOn = Color(0xFF2D4C53)
+val TileEdge = Color.White.copy(alpha = 0.085f)
 val Sand = Color(0xFFE8C77A)
 val Mist = Color(0xFF8CC7C4)
 val TextSoft = Color(0xFFB8C7C9)

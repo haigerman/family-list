@@ -2,6 +2,7 @@ package io.github.haigerman.familylist.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -182,6 +183,7 @@ private fun ShopRow(item: ShopItem, authorColor: Int, modifier: Modifier, onTogg
             .fillMaxWidth()
             .clip(shape)
             .background(Card.copy(alpha = if (item.done) 0.45f else 1f))
+            .border(1.dp, TileEdge.copy(alpha = if (item.done) 0.04f else TileEdge.alpha), shape)
             .combinedClickable(onClick = onToggle, onLongClick = onEdit, onLongClickLabel = "Ändern")
             .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -42,6 +42,7 @@ class AttachmentUploadTest {
                         rel in files && request.getHeader("If-None-Match") == "*" -> reply(412)
                         else -> { files[rel] = request.body.readByteArray(); reply(201) }
                     }
+                    "PROPFIND" -> reply(if (rel.isEmpty() || rel in folders || rel in files) 207 else 404)
                     "GET" -> files[rel]?.let { MockResponse().setResponseCode(200).setBody(okio.Buffer().write(it)) } ?: reply(404)
                     "DELETE" -> {
                         val gone = files.keys.filter { it == rel || it.startsWith("$rel/") } + folders.filter { it == rel || it.startsWith("$rel/") }
@@ -68,6 +69,12 @@ class AttachmentUploadTest {
         c.download(space, "Anhänge/n1/Liste-2.pdf", out)
         assertArrayEquals(byteArrayOf(9), out.readBytes())
 
+        assertTrue(c.exists(space, "Anhänge/n1"))
+        assertTrue(!c.exists(space, "Anhänge/2026-12-03 Neu"))
+        assertEquals("Anhänge/2026-12-03 Neu/a b.pdf", c.upload(space, "Anhänge/2026-12-03 Neu", "a b.pdf", byteArrayOf(5), "application/pdf"))
+        assertTrue(c.exists(space, "Anhänge/2026-12-03 Neu"))
+
+        c.delete(space, "Anhänge/2026-12-03 Neu")
         c.delete(space, "Anhänge/n1")
         c.delete(space, "Anhänge/n1") // gibt es nicht mehr: kein Fehler
         assertTrue(files.isEmpty())

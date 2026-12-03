@@ -107,11 +107,12 @@ Fünf Dateien und ein Ordner liegen auf der obersten Ebene des Space:
 
 Zusammenfassung: eher dafür.
 
-📎 [Pro-Kontra-Switch.pdf](Anhänge/k3f9x2ab/Pro-Kontra-Switch.pdf)
+📎 [Pro-Kontra-Switch.pdf](Anhänge/2026-12-01%20Pro%20und%20Kontra%20Nintendo%20Switch/Pro-Kontra-Switch.pdf)
 ```
 
-`Anhänge/` – je Notiz ein Unterordner mit ihren Dateien. Wird eine Notiz gelöscht, verschwindet
-auch ihr Ordner.
+`Anhänge/` – je Notiz ein Unterordner mit ihren Dateien, benannt nach Datum und Titel der Notiz,
+z. B. `Anhänge/2026-12-01 Pro und Kontra Nintendo Switch/`. Im Link in `Notizen.md` stehen die
+Leerzeichen als `%20`. Wird eine Notiz gelöscht, verschwindet auch ihr Ordner.
 
 `Familie.md`
 ```markdown

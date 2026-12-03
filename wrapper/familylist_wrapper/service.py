@@ -13,7 +13,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable
 
-from .notes import ATTACHMENT_FOLDER, FILE, Attachment, Note, new_id, parse_notes, safe_file_name, with_title_fallback, write_notes
+from .notes import (
+    ATTACHMENT_FOLDER, FILE, Attachment, Note, folder_name, link_path, new_id, note_folders, parse_notes,
+    safe_file_name, with_title_fallback, write_notes,
+)
 from .opencloud import Conflict, OpenCloud, OpenCloudError, split_path
 
 FAMILY_FILE = "Familie.md"
@@ -82,22 +85,28 @@ class NotesService:
 
     def create(self, title: str, text: str, person: str | None, files: list[FileInput]) -> Note:
         who = self.person(person)
-        note_id = new_id()
-        attachments = self._upload(note_id, files)
+        created = self.now().replace(second=0, microsecond=0)
+        clean_title = with_title_fallback(title, text)
+        folder = self._new_folder(clean_title, created) if files else None
+        attachments = self._upload(folder, files) if folder else []
         note = Note(
-            id=note_id, title=with_title_fallback(title, text), text=text.strip("\n"), by=who,
-            created=self.now().replace(second=0, microsecond=0), attachments=tuple(attachments),
+            id=new_id(), title=clean_title, text=text.strip("\n"), by=who,
+            created=created, attachments=tuple(attachments),
         )
         try:
             self._change(lambda notes: notes + [note])
         except Exception:
-            self._cleanup(note_id)
+            if folder:
+                self._remove_folder(folder)
             raise
         return note
 
     def append(self, note_id: str, text: str, person: str | None, files: list[FileInput]) -> Note:
         current = self.find(note_id, person)
-        attachments = self._upload(current.id, files)
+        # gleicher Ordner wie die bisherigen Anhänge; hat die Notiz noch keine, einen neuen anlegen
+        folders = sorted(note_folders(current))
+        folder = folders[0] if folders else (self._new_folder(current.title, current.created or self.now()) if files else None)
+        attachments = self._upload(folder, files) if folder and files else []
         result: dict[str, Note] = {}
 
         def change(notes: list[Note]) -> list[Note]:
@@ -124,27 +133,46 @@ class NotesService:
 
     def delete(self, note_id: str, person: str | None) -> Note:
         current = self.find(note_id, person)
-        self._change(lambda notes: [n for n in notes if n.id != current.id])
-        self._cleanup(current.id)
+        remaining: list[Note] = []
+
+        def change(notes: list[Note]) -> list[Note]:
+            remaining[:] = [n for n in notes if n.id != current.id]
+            return remaining
+
+        self._change(change)
+        # Anhang-Ordner nur löschen, wenn keine andere Notiz darauf verweist
+        still_used = set().union(*(note_folders(n) for n in remaining)) if remaining else set()
+        for folder in note_folders(current) - still_used:
+            self._remove_folder(folder)
+        self._remove_folder(f"{ATTACHMENT_FOLDER}/{current.id}")  # Ordner aus Version 1.0
         return current
 
     # ------------------------------------------------------------
 
-    def _upload(self, note_id: str, files: list[FileInput]) -> list[Attachment]:
+    def _new_folder(self, title: str, created: datetime) -> str:
+        """Freier, sprechender Ordner: „Anhänge/2026-12-03 Titel“, sonst „… (2)“, „… (3)“."""
+        base = f"{ATTACHMENT_FOLDER}/{folder_name(title, created)}"
+        for n in range(1, 100):
+            candidate = base if n == 1 else f"{base} ({n})"
+            if not self.cloud.exists(self.space_url, candidate):
+                return candidate
+        raise OpenCloudError("Kein freier Ordnername für die Anhänge gefunden.")
+
+    def _upload(self, folder: str, files: list[FileInput]) -> list[Attachment]:
         done: list[Attachment] = []
         try:
             for f in files:
-                path = self.cloud.upload(self.space_url, f"{ATTACHMENT_FOLDER}/{note_id}", safe_file_name(f.name), f.data, f.content_type)
-                done.append(Attachment(path.rsplit("/", 1)[-1], path))
+                path = self.cloud.upload(self.space_url, folder, safe_file_name(f.name), f.data, f.content_type)
+                done.append(Attachment(path.rsplit("/", 1)[-1], link_path(path)))
         except Exception:
             for a in done:
                 self.cloud.delete(self.space_url, a.path)
             raise
         return done
 
-    def _cleanup(self, note_id: str) -> None:
-        # nur der Anhang-Ordner dieser Notiz – nie etwas anderes im Space
-        parts = split_path(f"{ATTACHMENT_FOLDER}/{note_id}")
+    def _remove_folder(self, folder: str) -> None:
+        # nur ein Ordner direkt unter „Anhänge“ – nie etwas anderes im Space
+        parts = split_path(folder)
         if len(parts) == 2 and parts[0] == ATTACHMENT_FOLDER:
             try:
                 self.cloud.delete(self.space_url, "/".join(parts))

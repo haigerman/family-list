@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,8 +86,11 @@ import io.github.haigerman.familylist.data.Note
 import io.github.haigerman.familylist.data.NoteDelete
 import io.github.haigerman.familylist.data.NotePut
 import io.github.haigerman.familylist.data.Store
+import io.github.haigerman.familylist.data.attachmentFolders
 import io.github.haigerman.familylist.data.newId
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -234,6 +238,7 @@ private fun NoteCard(note: Note, modifier: Modifier, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(Card)
+            .border(1.dp, TileEdge, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
@@ -281,6 +286,10 @@ private fun NoteScreen(note: Note?, myName: String, onClose: () -> Unit) {
     val files = remember { mutableStateListOf<Attachment>().apply { note?.attachments?.let(::addAll) } }
     /** In dieser Sitzung hochgeladen – wird verworfen, wenn nicht gespeichert wird. */
     val uploaded = remember { mutableStateListOf<String>() }
+    /** Anhang-Ordner der Notiz: der bisherige, sonst beim ersten Hochladen ein neuer mit Datum und Titel. */
+    var folder by remember { mutableStateOf(note?.attachmentFolders()?.minOrNull()) }
+    var newFolder by remember { mutableStateOf<String?>(null) }
+    val folderLock = remember { Mutex() }
     var uploading by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -299,7 +308,7 @@ private fun NoteScreen(note: Note?, myName: String, onClose: () -> Unit) {
         note != null && (title != note.title || text != note.text || files.toList() != note.attachments)
 
     fun discard() {
-        Store.trash(uploaded.toList())
+        Store.trash(uploaded.toList() + listOfNotNull(newFolder))
         onClose()
     }
 
@@ -332,7 +341,14 @@ private fun NoteScreen(note: Note?, myName: String, onClose: () -> Unit) {
             error = null
             scope.launch {
                 try {
-                    val a = Attachments.upload(context, id, uri)
+                    // mehrere Dateien auf einmal: nur die erste legt den Ordner an, die anderen warten darauf
+                    val target = folderLock.withLock {
+                        folder ?: Attachments.newFolder(
+                            title.trim().ifEmpty { text.lineSequence().map { it.trim().trimStart('#', ' ') }.firstOrNull { it.isNotEmpty() } ?: "Notiz" },
+                            note?.created ?: LocalDateTime.now(),
+                        ).also { folder = it; newFolder = it }
+                    }
+                    val a = Attachments.upload(context, target, uri)
                     files += a
                     uploaded += a.path
                 } catch (e: Exception) {
@@ -482,7 +498,7 @@ private fun AttachmentView(a: Attachment, editing: Boolean, onRemove: () -> Unit
             }
         }
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).clickable { open() }) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).border(1.dp, TileEdge, RoundedCornerShape(16.dp)).clickable { open() }) {
         preview?.let { bmp ->
             Image(
                 bmp.asImageBitmap(), a.name, contentScale = ContentScale.Crop,

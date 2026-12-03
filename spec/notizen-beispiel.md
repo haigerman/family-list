@@ -17,3 +17,9 @@ Gesammelt im Chat mit Claude.
 Schrauben 4x40
 
 ## Nur ein Titel <!-- id:t1t2t3t4 von:David am:2026-11-29T07:00 -->
+
+## Einkauf Baumarkt <!-- id:w5w6w7w8 von:David am:2026-12-03T09:05 -->
+
+Liste im Anhang
+
+📎 [Liste.pdf](Anhänge/2026-12-03%20Einkauf%20Baumarkt/Liste.pdf)

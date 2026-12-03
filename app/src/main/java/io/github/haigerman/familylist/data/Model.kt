@@ -14,6 +14,25 @@ enum class Doc(val file: String) {
 /** Ordner im Space, in dem die Anhänge der Notizen liegen – je Notiz ein Unterordner. */
 const val ATTACHMENT_FOLDER = "Anhänge"
 
+/**
+ * Sprechender Ordnername für die Anhänge einer Notiz: „2026-12-03 Pro und Kontra Nintendo Switch“.
+ * Wie folder_name im Wrapper: Buchstaben, Ziffern, Leerzeichen, Punkt, Minus, Unterstrich.
+ */
+fun attachmentFolderName(title: String, created: java.time.LocalDateTime): String {
+    val base = title.replace(Regex("[^\\p{L}\\p{M}\\p{N}_ .\\-]+"), " ").replace(Regex("\\s+"), " ")
+        .trim(' ', '.', '-', '_').take(60).trimEnd(' ', '.', '-', '_').ifEmpty { "Notiz" }
+    return created.format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE) + " " + base
+}
+
+/** Pfad für den Markdown-Link: Leerzeichen und Klammern kodiert, sonst bliebe der Link nicht ganz. */
+fun linkPath(path: String): String =
+    path.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+/** Die Anhang-Ordner einer Notiz („Anhänge/2026-12-03 Einkauf“), aus den Pfaden ihrer Anhänge. */
+fun Note.attachmentFolders(): Set<String> =
+    attachments.map { io.github.haigerman.familylist.cloud.OpenCloudClient.splitPath(it.path) }
+        .filter { it.size == 3 && it[0] == ATTACHMENT_FOLDER }.map { it.take(2).joinToString("/") }.toSet()
+
 data class ShopItem(
     val id: String,
     val text: String,

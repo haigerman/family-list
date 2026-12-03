@@ -1,6 +1,8 @@
 package io.github.haigerman.familylist.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -101,7 +103,7 @@ fun MainScreen(openPage: Pair<Int, Int>, onSettings: () -> Unit) {
             }
             if (missing != null) {
                 Surface(
-                    color = Card, shape = RoundedCornerShape(20.dp),
+                    color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, TileEdge),
                     modifier = Modifier
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                         .fillMaxWidth()
@@ -128,6 +130,7 @@ fun MainScreen(openPage: Pair<Int, Int>, onSettings: () -> Unit) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(Card)
+                    .border(1.dp, TileEdge, RoundedCornerShape(22.dp))
                     .padding(4.dp),
             ) {
                 TabPill("Einkaufsliste", if (openItems > 0) "$openItems offen" else "", pager.currentPage == 0, Modifier.weight(1f)) { scope.launch { pager.animateScrollToPage(0) } }

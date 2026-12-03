@@ -191,6 +191,33 @@ def safe_file_name(display: str) -> str:
     return f"{stem}.{ext}" if ext else stem
 
 
+def folder_name(title: str, created: datetime) -> str:
+    """
+    Sprechender Ordnername für die Anhänge einer Notiz: „2026-12-03 Pro und Kontra Nintendo Switch“.
+    Wie attachmentFolderName in der App: Buchstaben, Ziffern, Leerzeichen, Punkt, Minus, Unterstrich.
+    """
+    base = re.sub(r"[^\w .\-]+", " ", title, flags=re.UNICODE)
+    base = re.sub(r"\s+", " ", base).strip(" .-_")[:60].rstrip(" .-_") or "Notiz"
+    return f"{created:%Y-%m-%d} {base}"
+
+
+def link_path(path: str) -> str:
+    """Pfad für den Markdown-Link: Leerzeichen und Klammern kodiert, sonst bliebe der Link nicht ganz."""
+    return path.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def note_folders(note: Note) -> set[str]:
+    """Die Anhang-Ordner einer Notiz (z. B. „Anhänge/2026-12-03 Einkauf“), aus den Pfaden ihrer Anhänge."""
+    from .opencloud import split_path
+
+    folders = set()
+    for a in note.attachments:
+        parts = split_path(a.path)
+        if len(parts) == 3 and parts[0] == ATTACHMENT_FOLDER:
+            folders.add("/".join(parts[:2]))
+    return folders
+
+
 def with_title_fallback(title: str, text: str) -> str:
     title = _one_line(title)
     if title:
@@ -203,6 +230,6 @@ def with_title_fallback(title: str, text: str) -> str:
 
 
 __all__ = [
-    "ATTACHMENT_FOLDER", "Attachment", "FILE", "Note", "new_id", "parse_notes", "replace",
-    "safe_file_name", "with_title_fallback", "write_notes",
+    "ATTACHMENT_FOLDER", "Attachment", "FILE", "Note", "folder_name", "link_path", "new_id", "note_folders",
+    "parse_notes", "replace", "safe_file_name", "with_title_fallback", "write_notes",
 ]

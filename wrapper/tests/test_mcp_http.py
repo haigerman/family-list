@@ -86,7 +86,8 @@ def test_create_note_with_pdf_over_http(setup):
     assert "Notiz angelegt" in r["content"][0]["text"]
     note = parse_notes(fake.text("Notizen.md"))[0]
     assert note.title == "Pro und Kontra Nintendo Switch" and note.by == "David"
-    assert fake.files[note.attachments[0].path].startswith(b"%PDF")
+    assert note.attachments[0].path == "Anhänge/2026-12-01%20Pro%20und%20Kontra%20Nintendo%20Switch/Pro-Kontra-Switch.pdf"
+    assert fake.files["Anhänge/2026-12-01 Pro und Kontra Nintendo Switch/Pro-Kontra-Switch.pdf"].startswith(b"%PDF")
 
     listed = rpc(http, "tools/call", {"name": "list_notes", "arguments": {}}, id=4).json()["result"]["content"][0]["text"]
     assert note.id in listed and "Pro-Kontra-Switch.pdf" in listed

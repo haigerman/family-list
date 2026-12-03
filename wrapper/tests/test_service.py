@@ -50,12 +50,12 @@ def test_create_note_with_generated_pdf_and_photo(cloud):
 
     assert note.by == "David" and note.created == datetime(2026, 12, 1, 10, 15)
     assert [a.name for a in note.attachments] == ["Pro-Kontra-Switch.pdf", "Foto.jpg"]
-    pdf_path = f"Anhänge/{note.id}/Pro-Kontra-Switch.pdf"
-    assert cloud.files[pdf_path].startswith(b"%PDF")
-    assert cloud.files[f"Anhänge/{note.id}/Foto.jpg"] == b"\xff\xd8\xff fake jpeg"
-    # so liest die App die Datei
+    # sprechender Ordner: Datum und Titel
+    assert cloud.files["Anhänge/2026-12-01 Nintendo Switch/Pro-Kontra-Switch.pdf"].startswith(b"%PDF")
+    assert cloud.files["Anhänge/2026-12-01 Nintendo Switch/Foto.jpg"] == b"\xff\xd8\xff fake jpeg"
+    # so liest die App die Datei; im Link sind die Leerzeichen kodiert
     assert parse_notes(cloud.text("Notizen.md")) == [note]
-    assert f"📎 [Pro-Kontra-Switch.pdf]({pdf_path})" in cloud.text("Notizen.md")
+    assert "📎 [Pro-Kontra-Switch.pdf](Anhänge/2026-12-01%20Nintendo%20Switch/Pro-Kontra-Switch.pdf)" in cloud.text("Notizen.md")
 
 
 def test_keeps_notes_written_meanwhile_by_the_app(cloud):
@@ -97,14 +97,39 @@ def test_append_and_delete(cloud):
     note = s.create("Einkauf Baumarkt", "Schrauben", None, [])
     pdf = to_file(AttachmentInput(filename="Liste.pdf", pdf_markdown="- Dübel"))
     again = to_file(AttachmentInput(filename="Liste.pdf", pdf_markdown="- Leim"))
-    note = s.append(note.id, "Dübel 6 mm", None, [pdf, again])
+    note = s.append(note.id, "Dübel 6 mm", None, [pdf])
+    note = s.append(note.id, "", None, [again])
     assert note.text == "Schrauben\n\nDübel 6 mm"
-    # gleicher Name: nie überschreiben
-    assert [a.name for a in note.attachments] == ["Liste.pdf", "Liste-2.pdf"]
+    # gleicher Name: nie überschreiben; beide im selben sprechenden Ordner
+    assert [a.path for a in note.attachments] == [
+        "Anhänge/2026-12-01%20Einkauf%20Baumarkt/Liste.pdf", "Anhänge/2026-12-01%20Einkauf%20Baumarkt/Liste-2.pdf"]
 
     s.delete(note.id, None)
     assert parse_notes(cloud.text("Notizen.md")) == []
-    assert not any(k.startswith("Anhänge/" + note.id) for k in cloud.files)
+    assert not any(k.startswith("Anhänge/") for k in cloud.files)
+    assert "Anhänge/2026-12-01 Einkauf Baumarkt" not in cloud.folders
+
+
+def test_folder_names_are_unique_and_readable(cloud):
+    s = service(cloud)
+    f = lambda: [to_file(AttachmentInput(filename="a.txt", content_base64=base64.b64encode(b"x").decode()))]
+    first = s.create("Urlaub: Packliste / Kinder?", "", None, f())
+    second = s.create("Urlaub: Packliste / Kinder?", "", None, f())
+    assert first.attachments[0].path == "Anhänge/2026-12-01%20Urlaub%20Packliste%20Kinder/a.txt"
+    assert second.attachments[0].path == "Anhänge/2026-12-01%20Urlaub%20Packliste%20Kinder%20%282%29/a.txt"
+    assert "Anhänge/2026-12-01 Urlaub Packliste Kinder (2)/a.txt" in cloud.files
+    # ein Ordner, den zwei Notizen teilen (von Hand verlinkt), bleibt beim Löschen der einen stehen
+    shared = s.append(second.id, "", None, [])
+    cloud.put_file("Notizen.md", cloud.text("Notizen.md").replace(
+        "Kinder%20%282%29/a.txt", "Kinder/a.txt").encode())
+    s.delete(second.id, None)
+    assert "Anhänge/2026-12-01 Urlaub Packliste Kinder/a.txt" in cloud.files
+    assert shared.id == second.id
+
+
+def test_notes_without_attachments_create_no_folder(cloud):
+    service(cloud).create("Nur Text", "x", None, [])
+    assert not cloud.folders
 
 
 def test_failed_note_write_removes_uploaded_files(cloud):

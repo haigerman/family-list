@@ -1,6 +1,7 @@
 package io.github.haigerman.familylist.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -150,6 +151,7 @@ private fun BirthdayRow(b: Birthday, today: LocalDate, modifier: Modifier, onCli
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(if (isToday) Rose.copy(alpha = 0.16f) else Card)
+            .border(1.dp, if (isToday) Rose.copy(alpha = 0.45f) else TileEdge, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

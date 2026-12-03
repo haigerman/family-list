@@ -137,6 +137,14 @@ class OpenCloud:
             if r.status_code not in (201, 405):  # 405: gibt es schon
                 raise _failure(r.status_code, "Ordner anlegen")
 
+    def exists(self, space_url: str, path: str) -> bool:
+        r = self._send("PROPFIND", self.url(space_url, path), headers={"Depth": "0"})
+        if r.status_code in (200, 207):
+            return True
+        if r.status_code == 404:
+            return False
+        raise _failure(r.status_code, "Prüfen")
+
     def delete(self, space_url: str, path: str) -> None:
         r = self._send("DELETE", self.url(space_url, path))
         if r.status_code not in (200, 204, 404):

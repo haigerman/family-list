@@ -31,8 +31,22 @@ object Attachments {
         return OpenCloudClient(config.serverUrl, config.user, config.token) to config.spaceUrl
     }
 
-    /** Lädt die gewählte Datei [uri] als Anhang der Notiz [noteId] hoch. */
-    suspend fun upload(context: Context, noteId: String, uri: Uri): Attachment = withContext(Dispatchers.IO) {
+    /**
+     * Ein freier, sprechender Ordner für die Anhänge einer Notiz: „Anhänge/2026-12-03 Titel“,
+     * gibt es den schon, „… (2)“, „… (3)“.
+     */
+    suspend fun newFolder(title: String, created: java.time.LocalDateTime): String = withContext(Dispatchers.IO) {
+        val (client, space) = client()
+        val base = "$ATTACHMENT_FOLDER/${attachmentFolderName(title, created)}"
+        for (n in 1..99) {
+            val candidate = if (n == 1) base else "$base ($n)"
+            if (!client.exists(space, candidate)) return@withContext candidate
+        }
+        throw OpenCloudException("Kein freier Ordnername für die Anhänge gefunden.")
+    }
+
+    /** Lädt die gewählte Datei [uri] in den Anhang-Ordner [folder] hoch. */
+    suspend fun upload(context: Context, folder: String, uri: Uri): Attachment = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var display = "Anhang"
         var size = -1L
@@ -59,8 +73,8 @@ object Attachments {
             out.toByteArray()
         } ?: throw OpenCloudException("Die Datei ließ sich nicht lesen.")
         val (client, space) = client()
-        val path = client.upload(space, "$ATTACHMENT_FOLDER/$noteId", name, bytes, type)
-        val attachment = Attachment(path.substringAfterLast('/'), path)
+        val path = client.upload(space, folder, name, bytes, type)
+        val attachment = Attachment(path.substringAfterLast('/'), linkPath(path))
         // gleich zwischenspeichern: so öffnet sich die eigene Datei auch ohne Netz
         cacheFile(context, attachment).let { f -> f.parentFile?.mkdirs(); f.writeBytes(bytes) }
         attachment

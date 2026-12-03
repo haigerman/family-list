@@ -3,7 +3,8 @@
 Ein kleiner Server, über den **Claude** Notizen in der Family List ablegen kann – direkt aus
 einem Chat in claude.ai oder der Claude-App. Er spricht das *Model Context Protocol* (MCP) und
 wird in Claude als **eigener Connector** eingebunden. Die Notizen landen in `Notizen.md` im
-OpenCloud-Space, Anhänge im Ordner `Anhänge/<Notiz>/` – und erscheinen in der App unter
+OpenCloud-Space, Anhänge in einem Ordner mit Datum und Titel der Notiz, z. B.
+`Anhänge/2026-12-01 Pro und Kontra Nintendo Switch/` – und erscheinen in der App unter
 **Notizen**, bei der Person, der die Notiz gehört.
 
 Beispiele im Chat:
@@ -126,7 +127,8 @@ Der Connector gilt für das ganze Claude-Konto – auch in der App am Handy.
   mitgelieferten Proxy-Vorlagen schalten sie für diesen Pfad ab.
 - Der App-Token liegt nur in der `.env` auf dem Server (Rechte `600`), nie im Git.
 - Der Container läuft als normaler Benutzer mit schreibgeschütztem Dateisystem.
-- Gelöscht wird nur im Ordner `Anhänge/<Notiz>` und nur auf ausdrücklichen Wunsch.
+- Gelöscht wird nur der Anhang-Ordner der gelöschten Notiz (direkt unter `Anhänge/`, und nur wenn
+  keine andere Notiz darauf verweist) – und nur auf ausdrücklichen Wunsch.
 
 ## Entwicklung
 
