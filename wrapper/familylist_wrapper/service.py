@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
 
 from .notes import (
@@ -18,6 +18,11 @@ from .notes import (
     safe_file_name, with_title_fallback, write_notes,
 )
 from .opencloud import Conflict, OpenCloud, OpenCloudError, split_path
+from .tasks import FILE as TASKS_FILE
+from .tasks import Task, parse_tasks, write_tasks
+
+# so viel Vorlauf braucht eine Erinnerung für andere – wie in der App (TaskEditor, MIN_LEAD_MINUTES)
+MIN_LEAD = timedelta(minutes=10)
 
 FAMILY_FILE = "Familie.md"
 
@@ -179,16 +184,82 @@ class NotesService:
             except OpenCloudError:
                 pass
 
+    # ------------------------------------------------------------ Tasks
+
+    def tasks(self) -> list[Task]:
+        text, _ = self.cloud.read(self.space_url, TASKS_FILE)
+        return parse_tasks(text or "")
+
+    def assignees(self, names: list[str] | None) -> tuple[str, ...]:
+        """Namen wie in Familie.md (Groß-/Kleinschreibung angeglichen); leer heißt: alle."""
+        if not names:
+            return ()
+        family = self.family()
+        out: list[str] = []
+        for raw in names:
+            who = raw.strip()
+            match = next((n for n in family if n.lower() == who.lower()), None)
+            if match is None and family:
+                raise OpenCloudError(f"„{who}“ steht nicht in der Familienliste. Möglich: {', '.join(family)}.")
+            name = match or who
+            if name and name not in out:
+                out.append(name)
+        return tuple(out)
+
+    def create_task(self, title: str, note: str, assignees: list[str] | None, due: datetime | None) -> Task:
+        title = re.sub(r"\s+", " ", title).strip()
+        if not title:
+            raise OpenCloudError("Ein Task braucht einen Titel.")
+        who = self.assignees(assignees)
+        by = self.default_person or ""
+        if due is not None:
+            due = due.replace(second=0, microsecond=0)
+            if due <= self.now():
+                raise OpenCloudError(f"Die Erinnerungszeit {due:%d.%m.%Y %H:%M} liegt in der Vergangenheit.")
+            others = [n for n in who if n.lower() != by.lower()] if who else ["alle"]
+            if others and due < self.now() + MIN_LEAD:
+                raise OpenCloudError(
+                    f"Die Erinnerung ({due:%d.%m.%Y %H:%M}) muss mindestens 10 Minuten in der Zukunft liegen – "
+                    "so lange kann es dauern, bis der Task auf den Handys der anderen ankommt."
+                )
+        task = Task(new_id(), title, False, who, due, note.strip(), by)
+        self._change_tasks(lambda tasks: tasks + [task])
+        return task
+
+    def complete_task(self, task_id: str) -> Task:
+        result: dict[str, Task] = {}
+
+        def change(tasks: list[Task]) -> list[Task]:
+            out = []
+            for t in tasks:
+                if t.id == task_id.strip():
+                    t = replace(t, done=True)
+                    result["task"] = t
+                out.append(t)
+            if "task" not in result:
+                raise OpenCloudError(f"Kein Task mit der Kennung „{task_id}“ gefunden.")
+            return out
+
+        self._change_tasks(change)
+        return result["task"]
+
+    # ------------------------------------------------------------ Schreiben mit ETag-Prüfung
+
     def _change(self, mutate: Callable[[list[Note]], list[Note]]) -> None:
+        self._change_file(FILE, lambda text: write_notes(mutate(parse_notes(text))))
+
+    def _change_tasks(self, mutate: Callable[[list[Task]], list[Task]]) -> None:
+        self._change_file(TASKS_FILE, lambda text: write_tasks(mutate(parse_tasks(text))))
+
+    def _change_file(self, name: str, render: Callable[[str], str]) -> None:
         for _ in range(5):
-            text, etag = self.cloud.read(self.space_url, FILE)
-            notes = parse_notes(text or "")
-            new_text = write_notes(mutate(notes))
+            text, etag = self.cloud.read(self.space_url, name)
+            new_text = render(text or "")
             if new_text == text:
                 return
             try:
-                self.cloud.write(self.space_url, FILE, new_text, etag, create=text is None)
+                self.cloud.write(self.space_url, name, new_text, etag, create=text is None)
                 return
             except Conflict:
                 continue
-        raise OpenCloudError("Notizen.md wird gerade von zu vielen gleichzeitig geändert – bitte gleich noch einmal versuchen.")
+        raise OpenCloudError(f"{name} wird gerade von zu vielen gleichzeitig geändert – bitte gleich noch einmal versuchen.")

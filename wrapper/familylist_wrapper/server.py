@@ -14,6 +14,9 @@ import threading
 from dataclasses import dataclass
 from typing import Annotated, Callable
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -30,13 +33,14 @@ from .inputs import AttachmentInput, to_file
 from .notes import Note
 from .opencloud import OpenCloud, OpenCloudError
 from .service import NotesService
+from .tasks import Task
 
 log = logging.getLogger("familylist_wrapper")
 
 INSTRUCTIONS = """\
 Family List is the family's shared app (shopping list, tasks, birthdays, notes). These tools
-manage the NOTES of one family member. Notes live in a shared OpenCloud space as Markdown and
-appear in the Android app – only for the person who owns the note.
+manage NOTES and TASKS. Both live in a shared OpenCloud space as Markdown and appear in the
+Android app. A note is visible only to the person who owns it; tasks are visible to the whole family.
 
 Use them when the user dictates something to keep ("schreib mir auf …", "merk dir …",
 "leg eine Notiz an …") or gives a work order whose result should be filed
@@ -48,6 +52,14 @@ Use them when the user dictates something to keep ("schreib mir auf …", "merk 
 - `person` defaults to the wrapper's owner. Only set it when the user names someone else; valid
   names come from `list_family`.
 - After creating a note, tell the user its title and attachment names briefly.
+
+TASKS (to-dos, optionally with a reminder push at a given time):
+- Use `create_task` for things to do ("erinner mich morgen um 18 Uhr an …", "Task für Anna: …").
+- `assignees`: family members the task is for (names from `list_family`); empty = whole family.
+  Only the assignees get the reminder; without assignees everyone does.
+- `due`: reminder time in the family's local time (German time), format "YYYY-MM-DD HH:MM".
+  Resolve relative dates ("morgen", "Freitag") yourself. Reminders for others need ≥ 10 minutes lead.
+- Use a note instead when there is nothing to do, only something to keep.
 """
 
 
@@ -61,6 +73,7 @@ class Config:
     owner: str
     secret: str
     port: int = 8000
+    tz: str = "Europe/Berlin"
 
     @staticmethod
     def from_env() -> "Config":
@@ -81,6 +94,7 @@ class Config:
             opencloud_url=need("OPENCLOUD_URL"), user=need("OPENCLOUD_USER"), token=need("OPENCLOUD_TOKEN"),
             space=space, space_url=space_url, owner=os.environ.get("NOTE_OWNER", "").strip(), secret=secret,
             port=int(os.environ.get("PORT", "8000")),
+            tz=os.environ.get("TZ", "").strip() or "Europe/Berlin",
         )
 
 
@@ -94,7 +108,9 @@ def service_factory(config: Config) -> Callable[[], NotesService]:
             if "s" not in cached:
                 cloud = OpenCloud(config.opencloud_url, config.user, config.token)
                 url = config.space_url or cloud.find_space(config.space).webdav_url
-                cached["s"] = NotesService(cloud, url, config.owner)
+                zone = ZoneInfo(config.tz)
+                # Ortszeit der Familie (der Server selbst läuft meist in UTC)
+                cached["s"] = NotesService(cloud, url, config.owner, now=lambda: datetime.now(zone).replace(tzinfo=None))
             return cached["s"]
 
     return get
@@ -116,6 +132,32 @@ Person = Annotated[str | None, Field(description="Family member who owns the not
 Files = Annotated[list[AttachmentInput] | None, Field(description="Optional attachments (PDF from Markdown, base64 file, or URL).")]
 
 
+Due = Annotated[str | None, Field(description="Reminder time, family's local time, 'YYYY-MM-DD HH:MM'. Omit for no reminder.")]
+Names = Annotated[list[str] | None, Field(description="Family members the task is for (from list_family). Empty = whole family.")]
+
+
+def _parse_due(value: str | None) -> datetime | None:
+    if not value or not value.strip():
+        return None
+    v = value.strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            d = datetime.strptime(v, fmt)
+            return d.replace(hour=9, minute=0) if fmt == "%Y-%m-%d" else d
+        except ValueError:
+            continue
+    raise OpenCloudError(f"Zeit „{value}“ nicht verstanden – Format: JJJJ-MM-TT HH:MM.")
+
+
+def _describe_task(t: Task) -> str:
+    parts = [f"[{t.id}] {'✓ ' if t.done else ''}{t.title}"]
+    parts.append("für " + ", ".join(t.assignees) if t.assignees else "für alle")
+    if t.due:
+        parts.append(f"⏰ {t.due:%d.%m.%Y %H:%M}")
+    line = " — ".join(parts)
+    return line + ("\n  " + t.note.replace("\n", "\n  ") if t.note else "")
+
+
 def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
     mcp = MCPServer(name="Family List", instructions=INSTRUCTIONS, version=__version__)
 
@@ -134,8 +176,9 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
     ) -> str:
         """Create a new note in the Family List (optionally with attachments). Returns the note with its id."""
         def go() -> str:
-            files = [to_file(a) for a in (attachments or [])]
-            note = get_service().create(title, text, person, files)
+            s = get_service()
+            files = [to_file(a, now=s.now()) for a in (attachments or [])]
+            note = s.create(title, text, person, files)
             return "Notiz angelegt:\n" + _describe(note)
         return await run(go)
 
@@ -148,8 +191,9 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
     ) -> str:
         """Add text and/or attachments to an existing note."""
         def go() -> str:
-            files = [to_file(a) for a in (attachments or [])]
-            return "Notiz ergänzt:\n" + _describe(get_service().append(note_id, text, person, files))
+            s = get_service()
+            files = [to_file(a, now=s.now()) for a in (attachments or [])]
+            return "Notiz ergänzt:\n" + _describe(s.append(note_id, text, person, files))
         return await run(go)
 
     @mcp.tool(annotations=ToolAnnotations(title="Notizen auflisten", readOnlyHint=True))
@@ -169,6 +213,41 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
     async def delete_note(note_id: Annotated[str, Field(description="Id of the note to delete.")], person: Person = None) -> str:
         """Delete a note and its attachments. Only do this when the user clearly asks for it."""
         return await run(lambda: "Gelöscht: " + get_service().delete(note_id, person).title)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Task anlegen", destructiveHint=False, idempotentHint=False))
+    async def create_task(
+        title: Annotated[str, Field(description="What to do, short, e.g. 'Müll rausbringen'.")],
+        assignees: Names = None,
+        due: Due = None,
+        note: Annotated[str, Field(description="Optional details, shown under the task.")] = "",
+    ) -> str:
+        """Create a task in the Family List (optionally assigned to family members, optionally with a reminder push)."""
+        def go() -> str:
+            task = get_service().create_task(title, note, assignees, _parse_due(due))
+            return "Task angelegt:\n" + _describe_task(task)
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Tasks auflisten", readOnlyHint=True))
+    async def list_tasks(
+        assignee: Annotated[str | None, Field(description="Only tasks for this person (plus tasks for everyone).")] = None,
+        include_done: Annotated[bool, Field(description="Also list completed tasks.")] = False,
+    ) -> str:
+        """List the family's tasks: open ones by default, the next reminder first."""
+        def go() -> str:
+            tasks = get_service().tasks()
+            if assignee:
+                who = assignee.strip().lower()
+                tasks = [t for t in tasks if not t.assignees or any(a.lower() == who for a in t.assignees)]
+            if not include_done:
+                tasks = [t for t in tasks if not t.done]
+            tasks.sort(key=lambda t: (t.done, t.due or datetime.max))
+            return "\n".join(_describe_task(t) for t in tasks) if tasks else "Keine Tasks."
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Task erledigt", destructiveHint=False, idempotentHint=True))
+    async def complete_task(task_id: Annotated[str, Field(description="Id of the task (from list_tasks or create_task).")]) -> str:
+        """Mark a task as done."""
+        return await run(lambda: "Erledigt: " + get_service().complete_task(task_id).title)
 
     @mcp.tool(annotations=ToolAnnotations(title="Familie", readOnlyHint=True))
     async def list_family() -> str:

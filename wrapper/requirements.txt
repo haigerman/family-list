@@ -4,3 +4,5 @@ httpx==0.29.0
 uvicorn==0.55.0
 fpdf2==2.9.0
 Markdown==3.11.4
+# Zeitzonen (Europe/Berlin), auch wenn das System-Image keine mitbringt
+tzdata==2026.6

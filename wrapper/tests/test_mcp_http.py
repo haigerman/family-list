@@ -67,7 +67,8 @@ def test_tools_are_listed_with_instructions(setup):
     info = init(http)
     assert "Family List" in info["instructions"]
     tools = {t["name"]: t for t in rpc(http, "tools/list", {}, id=2).json()["result"]["tools"]}
-    assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family"}
+    assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family",
+                          "create_task", "list_tasks", "complete_task"}
     props = tools["create_note"]["inputSchema"]["properties"]
     assert {"title", "text", "person", "attachments"} <= set(props)
     assert tools["delete_note"]["annotations"]["destructiveHint"] is True
@@ -99,3 +100,31 @@ def test_errors_reach_claude_as_text(setup):
     r = rpc(http, "tools/call", {"name": "create_note", "arguments": {"title": "x", "person": "Oma"}}, id=5).json()["result"]
     assert r["isError"] is True
     assert "Familienliste" in r["content"][0]["text"]
+
+
+def test_tasks_over_http(setup):
+    http, fake = setup
+    fake.put_file("Familie.md", "- David (#E8C77A) <!-- id:m1 -->\n- Anna Maria (#FF8A65) <!-- id:m2 -->\n".encode())
+    init(http)
+    call = lambda name, args, id: rpc(http, "tools/call", {"name": name, "arguments": args}, id=id).json()["result"]
+
+    r = call("create_task", {"title": "Müll rausbringen", "assignees": ["anna maria", "David"], "due": "2026-12-02 18:00",
+                             "note": "Gelbe Tonne"}, 10)
+    assert not r.get("isError"), r
+    from familylist_wrapper.tasks import parse_tasks
+    task = parse_tasks(fake.text("Tasks.md"))[0]
+    assert (task.title, task.assignees, task.by, task.note) == ("Müll rausbringen", ("Anna Maria", "David"), "David", "Gelbe Tonne")
+    assert "@Anna_Maria @David ⏰ 2026-12-02 18:00" in fake.text("Tasks.md")
+
+    # zu knapp für andere (jetzt ist 01.12., 09:30) und in der Vergangenheit
+    assert call("create_task", {"title": "x", "assignees": ["Anna Maria"], "due": "2026-12-01 09:35"}, 11)["isError"]
+    assert "Vergangenheit" in call("create_task", {"title": "x", "due": "2026-11-30 09:00"}, 12)["content"][0]["text"]
+    # für sich selbst reichen ein paar Minuten
+    assert not call("create_task", {"title": "Tee", "assignees": ["David"], "due": "2026-12-01 09:33"}, 13).get("isError")
+    assert "steht nicht in der Familienliste" in call("create_task", {"title": "x", "assignees": ["Oma"]}, 14)["content"][0]["text"]
+
+    listed = call("list_tasks", {"assignee": "Anna Maria"}, 15)["content"][0]["text"]
+    assert "Müll rausbringen" in listed and "Tee" not in listed
+    assert "Erledigt" in call("complete_task", {"task_id": task.id}, 16)["content"][0]["text"]
+    assert parse_tasks(fake.text("Tasks.md"))[0].done
+    assert "Müll" not in call("list_tasks", {}, 17)["content"][0]["text"]

@@ -14,6 +14,9 @@ Beispiele im Chat:
   in der OpenCloud ab und mach mir eine Notiz dazu.“ – Claude schreibt den Inhalt, der Wrapper
   setzt daraus ein sauberes A4-PDF und hängt es an die Notiz.
 - „Häng dieses Foto an meine Notiz ‚Baumarkt‘.“
+- „Erinner Anna und mich morgen um 18 Uhr: Müll rausbringen.“ – legt einen **Task** an, mit
+  Erinnerung für die beiden.
+- „Welche Tasks sind für mich noch offen?“
 - „Was steht in meinen Notizen zum Thema Urlaub?“
 
 ## Werkzeuge
@@ -25,7 +28,10 @@ Beispiele im Chat:
 | `list_notes` | Notizen einer Person auflisten (neueste zuerst) |
 | `read_note` | Eine Notiz vollständig lesen |
 | `delete_note` | Notiz samt Anhängen löschen (nur auf ausdrücklichen Wunsch) |
-| `list_family` | Namen aus `Familie.md` – gültige Werte für „Person“ |
+| `create_task` | Task anlegen – Titel, optional für wen (Namen aus der Familie), Erinnerungszeit und Notiz |
+| `list_tasks` | Offene Tasks auflisten (auf Wunsch nur für eine Person, auch erledigte) |
+| `complete_task` | Task als erledigt markieren |
+| `list_family` | Namen aus `Familie.md` – gültige Werte für „Person“ und Zuordnungen |
 
 Ein Anhang hat genau eine Quelle:
 
@@ -36,6 +42,18 @@ Ein Anhang hat genau eine Quelle:
   Adressen; das eigene Netz des Servers ist gesperrt).
 
 Höchstens 25 MB je Anhang. Vorhandene Dateien werden nie überschrieben (gleicher Name → `-2`).
+
+## Tasks
+
+Tasks landen in `Tasks.md` und erscheinen in der App unter **Tasks** – für alle sichtbar, wie in
+der App angelegte. Es gelten dieselben Regeln:
+
+- **Für wen:** Namen aus `Familie.md`; ohne Angabe gilt der Task für alle. Erinnert werden nur die
+  Zugeordneten, ohne Zuordnung alle.
+- **Erinnerung:** in deutscher Zeit (`TZ` in der `.env`, Standard `Europe/Berlin`). Sie muss in der
+  Zukunft liegen und – sobald andere erinnert werden – mindestens **10 Minuten** voraus, damit der
+  Task rechtzeitig auf deren Handys ankommt.
+- **Angelegt von:** der Standard-Person (`NOTE_OWNER`).
 
 ## Wem gehört eine Notiz?
 
@@ -137,14 +155,16 @@ cd wrapper && pip install -r requirements-dev.txt && python -m pytest -q
 ```
 
 Die Tests laufen gegen einen nachgebauten OpenCloud-Space und prüfen auch den ganzen Weg über
-HTTP, wie Claude ihn nimmt. Das Notizformat ist in `spec/notizen-beispiel.md` festgehalten –
-App (Kotlin) und Wrapper (Python) testen beide gegen genau diese Datei.
+HTTP, wie Claude ihn nimmt. Die Formate sind in `spec/notizen-beispiel.md` und
+`spec/tasks-beispiel.md` festgehalten – App (Kotlin) und Wrapper (Python) testen beide gegen genau
+diese Dateien.
 
 | Datei | Aufgabe |
 |---|---|
 | `familylist_wrapper/server.py` | MCP-Server, Werkzeuge, geheimer Pfad, Start |
 | `familylist_wrapper/service.py` | Notizen anlegen/ergänzen/löschen mit ETag-Prüfung |
 | `familylist_wrapper/notes.py` | Liest und schreibt `Notizen.md` (wie die App) |
+| `familylist_wrapper/tasks.py` | Liest und schreibt `Tasks.md` (wie die App) |
 | `familylist_wrapper/opencloud.py` | WebDAV und Graph-API der OpenCloud |
 | `familylist_wrapper/inputs.py` | Anhänge annehmen: Base64, Web-Adresse, Markdown → PDF |
 | `familylist_wrapper/pdf.py` | Markdown → A4-PDF |

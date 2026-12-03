@@ -58,4 +58,6 @@ jobs:
             http://127.0.0.1:8765/ci-secret-0123456789abcdef/mcp | grep -q '"Family List"'
           # PDF mit Kursivschrift aus dem Image (fonts-dejavu-extra)
           docker exec wrapper-ci python -c "from familylist_wrapper.pdf import render, _font; assert _font('DejaVuSans-Oblique.ttf'); assert render('Größe ✔', '*kursiv* **fett** €').startswith(b'%PDF')"
+          # Ortszeit der Familie muss im Image verfügbar sein
+          docker exec wrapper-ci python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')"
           docker logs wrapper-ci
