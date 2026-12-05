@@ -45,7 +45,12 @@ ist nicht nötig.
   es eine Verbindung zur OpenCloud.
 - Antippen öffnet die Notiz zum Lesen (Markdown wird dargestellt, Fotos mit Vorschau).
   Anhänge öffnen sich mit einer passenden App (PDF-Anzeige, Galerie). **✎ Bearbeiten** ändert sie,
-  dort lassen sich Anhänge entfernen und die Notiz löschen.
+  dort lassen sich Anhänge entfernen und die Notiz löschen. Eine Notiz nach links wischen löscht sie
+  ebenfalls (mit „Rückgängig“).
+- **✉ am Anhang** – Freigabe per Mail: OpenCloud legt einen Link zum Ansehen und Herunterladen an,
+  geschützt mit einem Passwort (7 Tage, 30 Tage oder ohne Ablauf), und die Mail-App öffnet sich mit
+  fertigem Text. Wer die Mail bekommt, braucht kein OpenCloud-Konto. Das Passwort steht auf Wunsch
+  mit in der Mail oder wird getrennt weitergegeben.
 - **Aus Claude:** Mit dem [Family List Wrapper](wrapper/README.md) als Connector in Claude kann man
   im Chat sagen „Leg mir eine Notiz an …“ oder „Erstelle eine Pro- und Kontra-Liste als PDF und
   mach mir eine Notiz dazu“ – die Notiz erscheint samt PDF in der App.

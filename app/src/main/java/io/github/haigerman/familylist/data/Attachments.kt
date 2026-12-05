@@ -124,6 +124,58 @@ object Attachments {
         }.getOrNull()
     }
 
+    /** Ein Freigabe-Link aus OpenCloud: Adresse, Passwort und letzter gültiger Tag (null: ohne Ablauf). */
+    data class Share(val url: String, val password: String, val expires: java.time.LocalDate?)
+
+    /** Legt in OpenCloud einen passwortgeschützten Link zum Ansehen von [a] an, gültig [days] Tage (0: ohne Ablauf). */
+    suspend fun share(a: Attachment, days: Int): Share = withContext(Dispatchers.IO) {
+        val config = Settings.config.value
+        val (client, space) = client()
+        val password = sharePassword()
+        val expires = if (days > 0) java.time.LocalDate.now().plusDays(days.toLong()) else null
+        Share(client.createShareLink(config.spaceId, space, a.path, password, expires), password, expires)
+    }
+
+    /**
+     * Passwort für Freigabe-Links: 16 Zeichen, mit Groß- und Kleinbuchstaben, Ziffer und Sonderzeichen –
+     * erfüllt OpenClouds Standard-Regeln. Ohne leicht verwechselbare Zeichen (0/O, 1/l/I).
+     */
+    fun sharePassword(length: Int = 16): String {
+        val groups = listOf("ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!#+-_?")
+        val all = groups.joinToString("")
+        val random = java.security.SecureRandom()
+        val chars = groups.map { it[random.nextInt(it.length)] } + List(length - groups.size) { all[random.nextInt(all.length)] }
+        return chars.shuffled(random).joinToString("")
+    }
+
+    /** Text der Einladungs-Mail. */
+    fun shareMail(a: Attachment, share: Share, withPassword: Boolean, sender: String): Pair<String, String> {
+        val until = share.expires?.format(java.time.format.DateTimeFormatter.ofPattern("d. MMMM yyyy", java.util.Locale.GERMAN))
+        val body = buildString {
+            append("Hallo,\n\nich teile mit dir die Datei „").append(a.name).append("“:\n\n").append(share.url).append("\n\n")
+            if (withPassword) append("Passwort: ").append(share.password).append("\n\n")
+            else append("Das Passwort schicke ich dir getrennt.\n\n")
+            if (until != null) append("Der Link ist bis zum ").append(until).append(" gültig.\n\n")
+            append("Viele Grüße")
+            if (sender.isNotBlank()) append("\n").append(sender)
+        }
+        return "Freigabe: ${a.name}" to body
+    }
+
+    /** Öffnet die Mail-App mit fertigem Betreff und Text; gibt es keine, das Teilen-Menü. */
+    fun openMail(context: Context, subject: String, body: String) {
+        val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:?subject=" + Uri.encode(subject) + "&body=" + Uri.encode(body)))
+            .putExtra(Intent.EXTRA_SUBJECT, subject).putExtra(Intent.EXTRA_TEXT, body)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(mail)
+        } catch (_: ActivityNotFoundException) {
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, subject).putExtra(Intent.EXTRA_TEXT, body)
+            context.startActivity(Intent.createChooser(share, subject).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
     fun cacheFile(context: Context, a: Attachment): File =
         File(File(context.cacheDir, "attachments"), OpenCloudClient.splitPath(a.path).joinToString("/"))
 

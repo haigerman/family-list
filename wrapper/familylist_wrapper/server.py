@@ -35,6 +35,7 @@ from .opencloud import OpenCloud, OpenCloudError
 from .service import NotesService
 from .birthdays import age_on, next_date
 from .tasks import Task
+from .upload import UploadGrants, upload_routes
 
 log = logging.getLogger("familylist_wrapper")
 
@@ -53,6 +54,10 @@ Use them when the user dictates something to keep ("schreib mir auf …", "merk 
 - `person` defaults to the wrapper's owner. Only set it when the user names someone else; valid
   names come from `list_family`.
 - After creating a note, tell the user its title and attachment names briefly.
+- Files the user has (photos, PDFs, documents from their device or from this chat): do NOT
+  base64 them unless they are tiny (a few KB) – tool arguments cannot carry large files. Instead call
+  `attachment_upload_link` for the note and give the user the link; they pick the files in their
+  browser (up to 50 MB each, link valid 24 h). Files you write yourself go in via `pdf_markdown`.
 
 TASKS (to-dos, optionally with a reminder push at a given time):
 - Use `create_task` for things to do ("erinner mich morgen um 18 Uhr an …", "Task für Anna: …").
@@ -81,6 +86,7 @@ class Config:
     secret: str
     port: int = 8000
     tz: str = "Europe/Berlin"
+    public_url: str = "https://backup.winterkind.me/family-list"
 
     @staticmethod
     def from_env() -> "Config":
@@ -102,6 +108,7 @@ class Config:
             space=space, space_url=space_url, owner=os.environ.get("NOTE_OWNER", "").strip(), secret=secret,
             port=int(os.environ.get("PORT", "8000")),
             tz=os.environ.get("TZ", "").strip() or "Europe/Berlin",
+            public_url=(os.environ.get("PUBLIC_URL", "").strip() or "https://backup.winterkind.me/family-list").rstrip("/"),
         )
 
 
@@ -168,8 +175,9 @@ def _describe_task(t: Task) -> str:
     return line + ("\n  " + t.note.replace("\n", "\n  ") if t.note else "")
 
 
-def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
+def build_server(get_service: Callable[[], NotesService], grants: UploadGrants | None = None, public_url: str = "") -> MCPServer:
     mcp = MCPServer(name="Family List", instructions=INSTRUCTIONS, version=__version__)
+    grants = grants or UploadGrants()
 
     async def run(fn):
         try:
@@ -204,6 +212,20 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
             s = get_service()
             files = [to_file(a, now=s.now()) for a in (attachments or [])]
             return "Notiz ergänzt:\n" + _describe(s.append(note_id, text, person, files))
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Upload-Link für Anhänge", readOnlyHint=False, destructiveHint=False))
+    async def attachment_upload_link(
+        note_id: Annotated[str, Field(description="Id of the note the files should be attached to (create the note first if needed).")],
+        person: Person = None,
+    ) -> str:
+        """Create a link where the user uploads files (photos, PDFs …) from their browser straight to a note.
+        Use this for any file the user has – large files cannot be passed through tool arguments."""
+        def go() -> str:
+            note = get_service().find(note_id, person)
+            token = grants.create(note.id, person, note.title)
+            return (f"Upload-Link für „{note.title}“ (24 Stunden gültig, Dateien bis 50 MB):\n"
+                    f"{public_url}/upload/{token}")
         return await run(go)
 
     @mcp.tool(annotations=ToolAnnotations(title="Notizen auflisten", readOnlyHint=True))
@@ -311,7 +333,9 @@ def build_server(get_service: Callable[[], NotesService]) -> MCPServer:
 
 
 def build_app(config: Config, get_service: Callable[[], NotesService] | None = None) -> Starlette:
-    mcp = build_server(get_service or service_factory(config))
+    service = get_service or service_factory(config)
+    grants = UploadGrants()
+    mcp = build_server(service, grants, config.public_url)
     app = mcp.streamable_http_app(
         streamable_http_path=f"/{config.secret}/mcp",
         stateless_http=True,
@@ -335,6 +359,7 @@ def build_app(config: Config, get_service: Callable[[], NotesService] | None = N
     # vor die MCP-Route, damit GET hier landet; POST geht weiter an MCP
     app.router.routes.insert(0, Route(f"/{config.secret}/mcp", no_stream, methods=["GET"]))
     app.router.routes.append(Route("/health", health))
+    app.router.routes.extend(upload_routes(grants, service, config.tz))
     return app
 
 

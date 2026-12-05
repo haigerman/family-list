@@ -157,6 +157,44 @@ class OpenCloudClient(
         }
     }
 
+    /** Interne Kennung einer Datei im Space (WebDAV-Eigenschaft oc:fileid) – nötig für Freigaben. */
+    fun fileId(spaceUrl: String, path: String): String {
+        val body = PROPFIND_FILEID.toRequestBody("application/xml; charset=utf-8".toMediaType())
+        execute(Request.Builder().url(child(spaceUrl, splitPath(path))).method("PROPFIND", body).header("Depth", "0")).use { r ->
+            if (r.code == 404) throw OpenCloudException("Die Datei gibt es in OpenCloud nicht mehr.")
+            if (r.code != 207 && r.code != 200) throw failure(r.code, "Datei suchen")
+            return parseFileId(r.body?.string().orEmpty())
+                ?: throw OpenCloudException("OpenCloud hat keine Kennung für die Datei geliefert.")
+        }
+    }
+
+    /**
+     * Legt in OpenCloud einen öffentlichen Link zum Ansehen und Herunterladen der Datei [path] an,
+     * geschützt mit [password] (OpenCloud verlangt standardmäßig eins) und gültig bis Ende
+     * [expires] (null: ohne Ablauf). [driveId] ist die Kennung des Space. Liefert die Adresse.
+     */
+    fun createShareLink(driveId: String, spaceUrl: String, path: String, password: String, expires: java.time.LocalDate?): String {
+        if (driveId.isBlank()) throw OpenCloudException("Die Kennung des Space fehlt – bitte in den Einstellungen den Space neu wählen.")
+        val item = fileId(spaceUrl, path)
+        val url = base.newBuilder().addPathSegments("graph/v1beta1/drives")
+            .addEncodedPathSegment(encodeId(driveId)).addPathSegment("items")
+            .addEncodedPathSegment(encodeId(item)).addPathSegment("createLink").build()
+        val json = JSONObject().put("type", "view").put("password", password)
+        expires?.let {
+            json.put("expirationDateTime", it.atTime(23, 59, 59).atZone(java.time.ZoneId.systemDefault()).toInstant().toString())
+        }
+        val body = json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        execute(Request.Builder().url(url).post(body)).use { r ->
+            val text = r.body?.string().orEmpty()
+            if (r.code !in 200..299) {
+                val message = runCatching { JSONObject(text).getJSONObject("error").optString("message") }.getOrNull()
+                throw if (!message.isNullOrBlank()) OpenCloudException("OpenCloud: $message") else failure(r.code, "Freigabe anlegen")
+            }
+            return runCatching { JSONObject(text).getJSONObject("link").getString("webUrl") }.getOrNull()
+                ?: throw OpenCloudException("OpenCloud hat keinen Link zurückgegeben.")
+        }
+    }
+
     /** Gibt es diese Datei oder diesen Ordner im Space? */
     fun exists(spaceUrl: String, path: String): Boolean =
         execute(Request.Builder().url(child(spaceUrl, splitPath(path))).method("PROPFIND", null).header("Depth", "0")).use { r ->
@@ -226,6 +264,16 @@ class OpenCloudClient(
     )
 
     companion object {
+        private const val PROPFIND_FILEID =
+            """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>"""
+
+        /** oc:fileid aus einer PROPFIND-Antwort (Depth 0). */
+        fun parseFileId(xml: String): String? =
+            Regex("<(?:[A-Za-z0-9_-]+:)?fileid[^>]*>([^<]+)</").find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+        /** Kennungen wie „storage-users-1${'$'}abc!def“ als ein Pfadteil: ${'$'} und ! kodiert. */
+        private fun encodeId(id: String): String = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+
         private val defaultClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)

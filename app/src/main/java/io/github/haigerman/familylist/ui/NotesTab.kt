@@ -85,6 +85,7 @@ import io.github.haigerman.familylist.data.FamilyData
 import io.github.haigerman.familylist.data.Note
 import io.github.haigerman.familylist.data.NoteDelete
 import io.github.haigerman.familylist.data.NotePut
+import io.github.haigerman.familylist.data.Settings
 import io.github.haigerman.familylist.data.Store
 import io.github.haigerman.familylist.data.attachmentFolders
 import io.github.haigerman.familylist.data.newId
@@ -478,6 +479,7 @@ private fun AttachmentView(a: Attachment, editing: Boolean, onRemove: () -> Unit
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     var preview by remember(a.path) { mutableStateOf<Bitmap?>(null) }
     if (a.isImage) {
         LaunchedEffect(a.path) {
@@ -517,10 +519,106 @@ private fun AttachmentView(a: Attachment, editing: Boolean, onRemove: () -> Unit
             Spacer(Modifier.width(10.dp))
             Text(a.name, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (busy) Text("⏳", fontSize = 16.sp, modifier = Modifier.padding(horizontal = 12.dp))
+            SymbolButton("✉", "Freigabe-Link per Mail senden", color = Mist) { sharing = true }
             if (editing) SymbolButton("✕", "Anhang entfernen", onClick = onRemove)
-            else Box(Modifier.size(12.dp))
         }
     }
+    if (sharing) ShareDialog(a) { sharing = false }
+}
+
+/**
+ * Freigabe per Mail: OpenCloud legt einen passwortgeschützten Link zum Ansehen und Herunterladen
+ * an, danach öffnet sich die Mail-App mit fertigem Text. Wer die Mail bekommt, braucht kein Konto.
+ */
+@Composable
+private fun ShareDialog(a: Attachment, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val myName = Settings.config.value.name
+    var days by remember { mutableStateOf(30) }
+    var withPassword by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var share by remember { mutableStateOf<Attachments.Share?>(null) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+
+    fun mail(s: Attachments.Share) {
+        val (subject, body) = Attachments.shareMail(a, s, withPassword, myName)
+        Attachments.openMail(context, subject, body)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = Card,
+        title = { Text("Freigabe per Mail") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val current = share
+                if (current == null) {
+                    Text(
+                        "OpenCloud erstellt einen Link zum Ansehen und Herunterladen von „${a.name}“, geschützt mit einem Passwort. " +
+                            "Danach öffnet sich deine Mail-App mit fertigem Text.",
+                        fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("Gültig", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((d, label) in listOf(7 to "7 Tage", 30 to "30 Tage", 0 to "ohne Ablauf")) {
+                            TagChip(label, 0xE8C77A, selected = days == d, large = true) { days = d }
+                        }
+                    }
+                } else {
+                    Text("Link erstellt:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SelectionContainer { Text(current.url, fontSize = 14.sp, color = Mist) }
+                    SelectionContainer { Text("Passwort: ${current.password}", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(
+                        checked = withPassword, onCheckedChange = { withPassword = it },
+                        colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = Sand, checkmarkColor = OnSand),
+                    )
+                    Text("Passwort in die Mail schreiben", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (!withPassword) {
+                    Text("Dann das Passwort auf anderem Weg weitergeben, z. B. per Nachricht.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (busy) Text("⏳ Link wird erstellt …", fontSize = 14.sp, color = Mist)
+                error?.let { Text(it, fontSize = 14.sp, color = Coral) }
+            }
+        },
+        confirmButton = {
+            val current = share
+            if (current == null) {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        try {
+                            val s = Attachments.share(a, days)
+                            share = s
+                            mail(s)
+                        } catch (e: Exception) {
+                            error = e.message ?: "Freigabe fehlgeschlagen."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("Link erstellen & Mail", color = Sand) }
+            } else {
+                TextButton(onClick = { mail(current) }) { Text("Mail öffnen", color = Sand) }
+            }
+        },
+        dismissButton = {
+            val current = share
+            Row {
+                if (current != null) {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(current.url + "\nPasswort: " + current.password))
+                    }) { Text("Kopieren", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("Schließen", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        },
+    )
 }
 
 /**

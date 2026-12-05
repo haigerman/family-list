@@ -68,7 +68,8 @@ def test_tools_are_listed_with_instructions(setup):
     assert "Family List" in info["instructions"]
     tools = {t["name"]: t for t in rpc(http, "tools/list", {}, id=2).json()["result"]["tools"]}
     assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family",
-                          "create_task", "list_tasks", "complete_task", "add_birthday", "list_birthdays"}
+                          "create_task", "list_tasks", "complete_task", "add_birthday", "list_birthdays",
+                          "attachment_upload_link"}
     props = tools["create_note"]["inputSchema"]["properties"]
     assert {"title", "text", "person", "attachments"} <= set(props)
     assert tools["delete_note"]["annotations"]["destructiveHint"] is True
@@ -150,3 +151,50 @@ def test_birthdays_over_http(setup):
     listed = call("list_birthdays", {}, 25)["content"][0]["text"].splitlines()
     assert listed[0] == "02.12.2026 (Mi) – Mia – morgen"
     assert listed[1].startswith("14.03.2027 (So) – Oma Erna, wird 79")
+
+
+def test_upload_link_brings_large_files_to_a_note(setup):
+    http, fake = setup
+    init(http)
+    call = lambda name, args, id: rpc(http, "tools/call", {"name": name, "arguments": args}, id=id).json()["result"]
+    from familylist_wrapper.notes import parse_notes
+
+    created = call("create_note", {"title": "Urlaubsfotos"}, 30)["content"][0]["text"]
+    note_id = created.split("[", 1)[1].split("]", 1)[0]
+    text = call("attachment_upload_link", {"note_id": note_id}, 31)["content"][0]["text"]
+    url = text.splitlines()[-1]
+    assert url.startswith("https://backup.winterkind.me/family-list/upload/")
+    path = "/" + url.split("/family-list/", 1)[1]
+
+    page = http.get(path)
+    assert page.status_code == 200 and "Urlaubsfotos" in page.text
+    assert page.headers["referrer-policy"] == "no-referrer"
+
+    big = b"\xff\xd8" + b"x" * (3 * 1024 * 1024)  # 3 MB – viel zu groß für einen Werkzeug-Aufruf
+    r = http.put(path + "/Strand%20am%20Abend.JPG", content=big, headers={"Content-Type": "image/jpeg"})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Strand-am-Abend.jpg"
+    note = parse_notes(fake.text("Notizen.md"))[0]
+    assert [a.name for a in note.attachments] == ["Strand-am-Abend.jpg"]
+    assert fake.files["Anhänge/2026-12-01 Urlaubsfotos/Strand-am-Abend.jpg"] == big
+
+    # falscher oder abgelaufener Link, zu große Datei
+    assert http.get("/upload/falsch").status_code == 404
+    assert http.put("/upload/falsch/a.jpg", content=b"x").status_code == 404
+    from familylist_wrapper import upload
+    old = upload.MAX_UPLOAD
+    upload.MAX_UPLOAD = 10
+    try:
+        assert http.put(path + "/b.jpg", content=b"x" * 11).status_code == 413
+    finally:
+        upload.MAX_UPLOAD = old
+
+
+def test_upload_links_expire():
+    from familylist_wrapper.upload import UploadGrants, VALID_SECONDS
+    now = [1000.0]
+    g = UploadGrants(clock=lambda: now[0])
+    token = g.create("n1", None, "x")
+    assert g.get(token).note_id == "n1"
+    now[0] += VALID_SECONDS + 1
+    assert g.get(token) is None

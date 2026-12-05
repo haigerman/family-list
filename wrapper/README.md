@@ -27,6 +27,7 @@ Beispiele im Chat:
 |---|---|
 | `create_note` | Notiz anlegen – Titel, Text (Markdown), optional Anhänge und Person |
 | `append_to_note` | Text und/oder Anhänge an eine vorhandene Notiz anhängen |
+| `attachment_upload_link` | Link, über den man Dateien im Browser direkt an eine Notiz hängt |
 | `list_notes` | Notizen einer Person auflisten (neueste zuerst) |
 | `read_note` | Eine Notiz vollständig lesen |
 | `delete_note` | Notiz samt Anhängen löschen (nur auf ausdrücklichen Wunsch) |
@@ -46,6 +47,13 @@ Ein Anhang hat genau eine Quelle:
   Adressen; das eigene Netz des Servers ist gesperrt).
 
 Höchstens 25 MB je Anhang. Vorhandene Dateien werden nie überschrieben (gleicher Name → `-2`).
+
+**Eigene Dateien (Fotos, PDFs vom Handy oder Rechner):** Claude kann eine Datei im Chat nur als
+Base64-Text in den Werkzeug-Aufruf schreiben – das geht praktisch nur bei sehr kleinen Dateien.
+Deshalb gibt es `attachment_upload_link`: Claude schickt einen Link, die Seite dahinter lädt die
+gewählten Dateien direkt hoch (bis 50 MB je Datei). Der Link gilt 24 Stunden und nur für diese
+eine Notiz; nach einem Neustart des Wrappers ist er ungültig. Im Chat etwa: „Ich will Fotos an die
+Notiz ‚Urlaub‘ hängen.“
 
 ## Tasks
 
@@ -95,6 +103,8 @@ cd family-list/wrapper && cp .env.example .env && chmod 600 .env
 | `OPENCLOUD_SPACE` | Name des Space der Family List (oder `OPENCLOUD_SPACE_URL` mit der WebDAV-Adresse) |
 | `NOTE_OWNER` | Standard-Person, genau wie der Name in der App, z. B. `David` |
 | `WRAPPER_SECRET` | Geheimer Teil der Connector-Adresse, erzeugen mit `openssl rand -hex 24` |
+| `PUBLIC_URL` | Öffentliche Adresse für Upload-Links (Standard: `https://backup.winterkind.me/family-list`) |
+| `TZ` | Zeitzone der Familie (Standard: `Europe/Berlin`) |
 
 Bauen und starten:
 
@@ -180,4 +190,5 @@ diese Dateien.
 | `familylist_wrapper/opencloud.py` | WebDAV und Graph-API der OpenCloud |
 | `familylist_wrapper/inputs.py` | Anhänge annehmen: Base64, Web-Adresse, Markdown → PDF |
 | `familylist_wrapper/pdf.py` | Markdown → A4-PDF |
+| `familylist_wrapper/upload.py` | Upload-Links und die Seite zum Hochladen |
 | `familylist_wrapper/check.py` | Prüft die Einrichtung |
