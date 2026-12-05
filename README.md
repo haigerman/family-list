@@ -47,10 +47,12 @@ ist nicht nötig.
   Anhänge öffnen sich mit einer passenden App (PDF-Anzeige, Galerie). **✎ Bearbeiten** ändert sie,
   dort lassen sich Anhänge entfernen und die Notiz löschen. Eine Notiz nach links wischen löscht sie
   ebenfalls (mit „Rückgängig“).
-- **✉ am Anhang** – Freigabe per Mail: OpenCloud legt einen Link zum Ansehen und Herunterladen an,
-  geschützt mit einem Passwort (7 Tage, 30 Tage oder ohne Ablauf), und die Mail-App öffnet sich mit
-  fertigem Text. Wer die Mail bekommt, braucht kein OpenCloud-Konto. Das Passwort steht auf Wunsch
-  mit in der Mail oder wird getrennt weitergegeben.
+- **✉ am Anhang** – per Mail einladen (Gast-Zugang von OpenCloud, ab Version 9): E-Mail-Adresse
+  eingeben, Rolle wählen (z. B. „Kann anzeigen“, so wie OpenCloud sie für die Datei anbietet) und
+  auf Wunsch die Dauer (unbegrenzt, 7 oder 30 Tage). OpenCloud schickt der Person selbst eine Mail
+  mit einem persönlichen Link; sie braucht kein Konto und öffnet die Datei im Browser. Dafür muss
+  der Admin in OpenCloud `OC_ENABLE_GUEST_LINKS=true` und den Mailversand eingerichtet haben – sonst
+  sagt die App das.
 - **Aus Claude:** Mit dem [Family List Wrapper](wrapper/README.md) als Connector in Claude kann man
   im Chat sagen „Leg mir eine Notiz an …“ oder „Erstelle eine Pro- und Kontra-Liste als PDF und
   mach mir eine Notiz dazu“ – die Notiz erscheint samt PDF in der App.

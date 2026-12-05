@@ -168,31 +168,75 @@ class OpenCloudClient(
         }
     }
 
+    /** Eine Rolle, die man bei einer Freigabe vergeben kann („Kann anzeigen“ …), wie OpenCloud sie für die Datei anbietet. */
+    data class ShareRole(val id: String, val name: String, val description: String)
+
     /**
-     * Legt in OpenCloud einen öffentlichen Link zum Ansehen und Herunterladen der Datei [path] an,
-     * geschützt mit [password] (OpenCloud verlangt standardmäßig eins) und gültig bis Ende
-     * [expires] (null: ohne Ablauf). [driveId] ist die Kennung des Space. Liefert die Adresse.
+     * Die Rollen, die OpenCloud für eine Freigabe der Datei [itemId] erlaubt – die schwächste zuerst.
+     * Die Namen kommen von OpenCloud (auf Deutsch, wenn der Server sie übersetzt).
      */
-    fun createShareLink(driveId: String, spaceUrl: String, path: String, password: String, expires: java.time.LocalDate?): String {
-        if (driveId.isBlank()) throw OpenCloudException("Die Kennung des Space fehlt – bitte in den Einstellungen den Space neu wählen.")
-        val item = fileId(spaceUrl, path)
-        val url = base.newBuilder().addPathSegments("graph/v1beta1/drives")
-            .addEncodedPathSegment(encodeId(driveId)).addPathSegment("items")
-            .addEncodedPathSegment(encodeId(item)).addPathSegment("createLink").build()
-        val json = JSONObject().put("type", "view").put("password", password)
+    fun shareRoles(driveId: String, itemId: String): List<ShareRole> {
+        val url = item(driveId, itemId).newBuilder().addPathSegment("permissions").build()
+        execute(Request.Builder().url(url).get().header("Accept-Language", "de")).use { r ->
+            val text = r.body?.string().orEmpty()
+            if (r.code != 200) throw graphFailure(r.code, text, "Rollen lesen")
+            val arr = runCatching { JSONObject(text).optJSONArray("@libre.graph.permissions.roles.allowedValues") }.getOrNull()
+                ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .sortedBy { it.optInt("@libre.graph.weight", Int.MAX_VALUE) }
+                .map { ShareRole(it.optString("id"), it.optString("displayName").ifBlank { it.optString("id") }, it.optString("description")) }
+                .filter { it.id.isNotBlank() }
+        }
+    }
+
+    /**
+     * Lädt eine Person per E-Mail zur Freigabe der Datei [itemId] ein („Guest Feature“ ab OpenCloud 9).
+     * OpenCloud schickt ihr selbst eine Mail mit einem persönlichen Link; ein Konto braucht sie nicht.
+     * Wie die Weboberfläche: Empfänger nur mit der Adresse, sonst lehnt OpenCloud ab.
+     */
+    fun inviteByMail(driveId: String, itemId: String, email: String, roleId: String, expires: java.time.LocalDate?) {
+        val url = item(driveId, itemId).newBuilder().addPathSegment("invite").build()
+        val json = JSONObject()
+            .put("recipients", org.json.JSONArray().put(JSONObject().put("email", email.trim())))
+            .put("roles", org.json.JSONArray().put(roleId))
         expires?.let {
             json.put("expirationDateTime", it.atTime(23, 59, 59).atZone(java.time.ZoneId.systemDefault()).toInstant().toString())
         }
         val body = json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        execute(Request.Builder().url(url).post(body)).use { r ->
-            val text = r.body?.string().orEmpty()
-            if (r.code !in 200..299) {
-                val message = runCatching { JSONObject(text).getJSONObject("error").optString("message") }.getOrNull()
-                throw if (!message.isNullOrBlank()) OpenCloudException("OpenCloud: $message") else failure(r.code, "Freigabe anlegen")
-            }
-            return runCatching { JSONObject(text).getJSONObject("link").getString("webUrl") }.getOrNull()
-                ?: throw OpenCloudException("OpenCloud hat keinen Link zurückgegeben.")
+        execute(Request.Builder().url(url).post(body).header("Accept-Language", "de")).use { r ->
+            if (r.code !in 200..299) throw graphFailure(r.code, r.body?.string().orEmpty(), "Einladen")
         }
+    }
+
+    /**
+     * Sind Einladungen per E-Mail (Gäste) in dieser OpenCloud eingeschaltet? null: unbekannt
+     * (ältere Version oder keine Antwort) – dann einfach versuchen.
+     */
+    fun guestInvitesEnabled(): Boolean? {
+        val url = base.newBuilder().addPathSegments("ocs/v1.php/cloud/capabilities").addQueryParameter("format", "json").build()
+        return try {
+            execute(Request.Builder().url(url).get().header("OCS-APIREQUEST", "true")).use { r ->
+                if (r.code != 200) return null
+                val sharing = JSONObject(r.body?.string().orEmpty()).optJSONObject("ocs")?.optJSONObject("data")
+                    ?.optJSONObject("capabilities")?.optJSONObject("files_sharing") ?: return null
+                sharing.optJSONObject("guest_links")?.let { if (it.has("enabled")) it.optBoolean("enabled") else null } ?: false
+            }
+        } catch (_: Exception) {
+            // keine oder unlesbare Antwort: unbekannt – Einladen trotzdem versuchen
+            null
+        }
+    }
+
+    private fun item(driveId: String, itemId: String): HttpUrl {
+        if (driveId.isBlank()) throw OpenCloudException("Die Kennung des Space fehlt – bitte in den Einstellungen den Space neu wählen.")
+        return base.newBuilder().addPathSegments("graph/v1beta1/drives").addEncodedPathSegment(encodeId(driveId))
+            .addPathSegment("items").addEncodedPathSegment(encodeId(itemId)).build()
+    }
+
+    /** Fehlermeldung der Graph-API („error.message“) verständlich weitergeben. */
+    private fun graphFailure(code: Int, body: String, action: String): OpenCloudException {
+        val message = runCatching { JSONObject(body).getJSONObject("error").optString("message") }.getOrNull()
+        return if (!message.isNullOrBlank()) OpenCloudException("OpenCloud: $message") else failure(code, action)
     }
 
     /** Gibt es diese Datei oder diesen Ordner im Space? */

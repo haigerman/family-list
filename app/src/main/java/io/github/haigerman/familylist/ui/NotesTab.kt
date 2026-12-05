@@ -519,103 +519,122 @@ private fun AttachmentView(a: Attachment, editing: Boolean, onRemove: () -> Unit
             Spacer(Modifier.width(10.dp))
             Text(a.name, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (busy) Text("⏳", fontSize = 16.sp, modifier = Modifier.padding(horizontal = 12.dp))
-            SymbolButton("✉", "Freigabe-Link per Mail senden", color = Mist) { sharing = true }
+            SymbolButton("✉", "Per Mail einladen", color = Mist) { sharing = true }
             if (editing) SymbolButton("✕", "Anhang entfernen", onClick = onRemove)
         }
     }
-    if (sharing) ShareDialog(a) { sharing = false }
+    if (sharing) InviteDialog(a) { sharing = false }
 }
 
 /**
- * Freigabe per Mail: OpenCloud legt einen passwortgeschützten Link zum Ansehen und Herunterladen
- * an, danach öffnet sich die Mail-App mit fertigem Text. Wer die Mail bekommt, braucht kein Konto.
+ * Per Mail einladen („Guest Feature“ ab OpenCloud 9): OpenCloud schickt der Person eine Mail mit
+ * einem persönlichen Link zur Datei. Sie braucht kein Konto und öffnet die Datei im Browser.
  */
 @Composable
-private fun ShareDialog(a: Attachment, onDismiss: () -> Unit) {
-    val context = LocalContext.current
+private fun InviteDialog(a: Attachment, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val myName = Settings.config.value.name
-    var days by remember { mutableStateOf(30) }
-    var withPassword by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
+    var setup by remember { mutableStateOf<Attachments.InviteSetup?>(null) }
+    var role by remember { mutableStateOf<String?>(null) }
+    var emails by remember { mutableStateOf("") }
+    var days by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var share by remember { mutableStateOf<Attachments.Share?>(null) }
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var done by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    fun mail(s: Attachments.Share) {
-        val (subject, body) = Attachments.shareMail(a, s, withPassword, myName)
-        Attachments.openMail(context, subject, body)
+    LaunchedEffect(a.path) {
+        try {
+            val s = Attachments.inviteSetup(a)
+            setup = s
+            role = s.roles.firstOrNull()?.id
+        } catch (e: Exception) {
+            error = e.message ?: "OpenCloud nicht erreichbar."
+        } finally {
+            busy = false
+        }
     }
+    val list = Attachments.parseEmails(emails)
+    val invalid = list.filterNot(Attachments::isEmail)
+    val disabled = setup?.guestsEnabled == false
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = Card,
-        title = { Text("Freigabe per Mail") },
+        title = { Text("Per Mail einladen") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val current = share
-                if (current == null) {
-                    Text(
-                        "OpenCloud erstellt einen Link zum Ansehen und Herunterladen von „${a.name}“, geschützt mit einem Passwort. " +
-                            "Danach öffnet sich deine Mail-App mit fertigem Text.",
-                        fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "OpenCloud schickt eine Mail mit einem persönlichen Link zu „${a.name}“. Wer eingeladen wird, braucht kein Konto.",
+                    fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val s = setup
+                when {
+                    s == null && busy -> Text("⏳ Frage OpenCloud …", fontSize = 14.sp, color = Mist)
+                    disabled -> Text(
+                        "Einladungen per Mail sind in deiner OpenCloud ausgeschaltet. Der Admin schaltet sie mit " +
+                            "OC_ENABLE_GUEST_LINKS=true ein (ab OpenCloud 9, braucht einen Mailversand).",
+                        fontSize = 14.sp, color = Coral,
                     )
-                    Text("Gültig", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((d, label) in listOf(7 to "7 Tage", 30 to "30 Tage", 0 to "ohne Ablauf")) {
-                            TagChip(label, 0xE8C77A, selected = days == d, large = true) { days = d }
+                    s != null && done.isEmpty() -> {
+                        OutlinedTextField(
+                            value = emails, onValueChange = { emails = it; error = null },
+                            label = { Text("E-Mail-Adresse") }, placeholder = { Text("name@example.org") },
+                            supportingText = { if (invalid.isNotEmpty()) Text("Keine gültige Adresse: ${invalid.joinToString()}", color = Coral) else Text("Mehrere mit Komma trennen") },
+                            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, autoCorrectEnabled = false),
+                            colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (s.roles.size > 1) {
+                            Text("Darf", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (r in s.roles) TagChip(r.name, 0x8CC7C4, selected = role == r.id, large = true) { role = r.id }
+                            }
+                            s.roles.firstOrNull { it.id == role }?.description?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text("Zugang", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((d, label) in listOf(0 to "unbegrenzt", 7 to "7 Tage", 30 to "30 Tage")) {
+                                TagChip(label, 0xE8C77A, selected = days == d, large = true) { days = d }
+                            }
                         }
                     }
-                } else {
-                    Text("Link erstellt:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SelectionContainer { Text(current.url, fontSize = 14.sp, color = Mist) }
-                    SelectionContainer { Text("Passwort: ${current.password}", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(
-                        checked = withPassword, onCheckedChange = { withPassword = it },
-                        colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = Sand, checkmarkColor = OnSand),
-                    )
-                    Text("Passwort in die Mail schreiben", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                if (done.isNotEmpty()) {
+                    Text("✓ Eingeladen: ${done.joinToString()}", fontSize = 15.sp, color = Mist)
+                    Text("OpenCloud schickt die Einladung per Mail.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (!withPassword) {
-                    Text("Dann das Passwort auf anderem Weg weitergeben, z. B. per Nachricht.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (busy) Text("⏳ Link wird erstellt …", fontSize = 14.sp, color = Mist)
+                if (busy && setup != null) Text("⏳ Lade ein …", fontSize = 14.sp, color = Mist)
                 error?.let { Text(it, fontSize = 14.sp, color = Coral) }
             }
         },
         confirmButton = {
-            val current = share
-            if (current == null) {
-                TextButton(enabled = !busy, onClick = {
+            val s = setup
+            val r = role
+            if (s != null && !disabled && done.isEmpty()) {
+                TextButton(enabled = !busy && r != null && list.isNotEmpty() && invalid.isEmpty(), onClick = {
                     busy = true
                     error = null
                     scope.launch {
-                        try {
-                            val s = Attachments.share(a, days)
-                            share = s
-                            mail(s)
-                        } catch (e: Exception) {
-                            error = e.message ?: "Freigabe fehlgeschlagen."
-                        } finally {
-                            busy = false
+                        val ok = ArrayList<String>()
+                        for (email in list) {
+                            try {
+                                Attachments.invite(s.itemId, email, r!!, days)
+                                ok += email
+                            } catch (e: Exception) {
+                                error = "$email: " + (e.message ?: "Einladung fehlgeschlagen.")
+                                break
+                            }
                         }
+                        done = ok
+                        emails = list.filterNot { it in ok }.joinToString(", ")
+                        busy = false
                     }
-                }) { Text("Link erstellen & Mail", color = Sand) }
-            } else {
-                TextButton(onClick = { mail(current) }) { Text("Mail öffnen", color = Sand) }
+                }) { Text("Einladen", color = Sand) }
             }
         },
         dismissButton = {
-            val current = share
-            Row {
-                if (current != null) {
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(current.url + "\nPasswort: " + current.password))
-                    }) { Text("Kopieren", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("Schließen", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            TextButton(enabled = !busy || setup == null, onClick = onDismiss) {
+                Text(if (done.isNotEmpty()) "Fertig" else "Schließen", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
     )
