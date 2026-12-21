@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
+from xml.etree import ElementTree
 
 import httpx
 
@@ -84,8 +85,8 @@ class OpenCloud:
         return space_url.rstrip("/") + "".join("/" + quote(p, safe="") for p in parts)
 
     def read(self, space_url: str, name: str) -> tuple[str | None, str | None]:
-        """Inhalt und ETag; (None, None), wenn es die Datei noch nicht gibt."""
-        r = self._send("GET", self.url(space_url, [name]))
+        """Inhalt und ETag; (None, None), wenn es die Datei noch nicht gibt. [name] darf in einem Ordner liegen."""
+        r = self._send("GET", self.url(space_url, name))
         if r.status_code == 404:
             return None, None
         if r.status_code != 200:
@@ -99,7 +100,12 @@ class OpenCloud:
             headers["If-None-Match"] = "*"
         elif etag:
             headers["If-Match"] = etag
-        r = self._send("PUT", self.url(space_url, [name]), content=text.encode("utf-8"), headers=headers)
+        segments = split_path(name)
+        r = self._send("PUT", self.url(space_url, segments), content=text.encode("utf-8"), headers=headers)
+        if create and len(segments) > 1 and r.status_code in (404, 409):
+            # den Ordner gibt es noch nicht
+            self.make_folders(space_url, segments[:-1])
+            r = self._send("PUT", self.url(space_url, segments), content=text.encode("utf-8"), headers=headers)
         if r.status_code in (200, 201, 204):
             return self._etag(r)
         if r.status_code == 412:
@@ -136,6 +142,30 @@ class OpenCloud:
             r = self._send("MKCOL", self.url(space_url, segments[:depth]))
             if r.status_code not in (201, 405):  # 405: gibt es schon
                 raise _failure(r.status_code, "Ordner anlegen")
+
+    def list_files(self, space_url: str, folder: str) -> list[str]:
+        """Namen der Dateien direkt in [folder] (ohne Unterordner); leer, wenn es den Ordner nicht gibt."""
+        url = self.url(space_url, folder)
+        r = self._send("PROPFIND", url, headers={"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
+                       content=b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
+        if r.status_code == 404:
+            return []
+        if r.status_code not in (200, 207):
+            raise _failure(r.status_code, "Ordner lesen")
+        try:
+            root = ElementTree.fromstring(r.content)
+        except ElementTree.ParseError as e:
+            raise OpenCloudError("Ordner lesen fehlgeschlagen: unerwartete Antwort von OpenCloud.") from e
+        here = unquote(urlsplit(url).path).rstrip("/")
+        names = []
+        for entry in root.iter("{DAV:}response"):
+            if entry.find(".//{DAV:}collection") is not None:
+                continue
+            path = unquote(urlsplit((entry.findtext("{DAV:}href") or "").strip()).path).rstrip("/")
+            name = path.rsplit("/", 1)[-1]
+            if name and path != here:
+                names.append(name)
+        return sorted(names)
 
     def exists(self, space_url: str, path: str) -> bool:
         r = self._send("PROPFIND", self.url(space_url, path), headers={"Depth": "0"})

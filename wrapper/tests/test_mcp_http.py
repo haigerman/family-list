@@ -69,7 +69,19 @@ def test_tools_are_listed_with_instructions(setup):
     tools = {t["name"]: t for t in rpc(http, "tools/list", {}, id=2).json()["result"]["tools"]}
     assert set(tools) == {"create_note", "append_to_note", "list_notes", "read_note", "delete_note", "list_family",
                           "create_task", "list_tasks", "complete_task", "add_birthday", "list_birthdays",
-                          "attachment_upload_link"}
+                          "attachment_upload_link",
+                          "update_note", "update_task", "delete_task", "update_birthday", "delete_birthday",
+                          "list_shopping_items", "add_shopping_items", "update_shopping_item", "delete_shopping_items",
+                          "list_events", "create_event", "update_event", "delete_event"}
+    # Claude sieht an den Hinweisen, was nur liest, was ergänzt und was überschreibt oder löscht
+    for name, tool in tools.items():
+        hints = tool["annotations"]
+        if name.startswith(("list_", "read_")):
+            assert hints["readOnlyHint"] is True, name
+        elif name.startswith(("update_", "delete_")):
+            assert hints["destructiveHint"] is True, name
+        else:
+            assert hints["destructiveHint"] is False, name
     props = tools["create_note"]["inputSchema"]["properties"]
     assert {"title", "text", "person", "attachments"} <= set(props)
     assert tools["delete_note"]["annotations"]["destructiveHint"] is True
@@ -149,8 +161,74 @@ def test_birthdays_over_http(setup):
     items = parse_birthdays(fake.text("Geburtstage.md"))
     assert [(b.name, b.day, b.month, b.year, b.by) for b in items] == [("Oma Erna", 14, 3, 1948, "David"), ("Mia", 2, 12, None, "David")]
     listed = call("list_birthdays", {}, 25)["content"][0]["text"].splitlines()
-    assert listed[0] == "02.12.2026 (Mi) – Mia – morgen"
+    assert listed[0] == f"02.12.2026 (Mi) – Mia – morgen [{items[1].id}]"
     assert listed[1].startswith("14.03.2027 (So) – Oma Erna, wird 79")
+
+
+def test_everything_can_be_changed_over_http(setup):
+    http, fake = setup
+    init(http)
+
+    def call(name, /, **args):
+        r = rpc(http, "tools/call", {"name": name, "arguments": args}, id=40).json()["result"]
+        return r["content"][0]["text"], bool(r.get("isError"))
+
+    new_id = lambda text: text.rsplit("[", 1)[1].split("]", 1)[0]
+
+    task = new_id(call("create_task", title="Müll", due="2026-12-02 18:00", note="Gelb")[0])
+    assert call("update_task", task_id=task, title="Papier") == (f"Task geändert:\n[{task}] Papier — für alle — ⏰ 02.12.2026 18:00\n  Gelb", False)
+    # leerer Text nimmt die Erinnerung weg, eine leere Liste die Zuordnung
+    assert call("update_task", task_id=task, due="", assignees=["David"], note="")[0] == f"Task geändert:\n[{task}] Papier — für David"
+    assert call("update_task", task_id=task, assignees=[])[0].endswith("Papier — für alle")
+    assert call("update_task", task_id=task)[1] and call("update_task", task_id="x", title="y")[1]
+    assert call("delete_task", task_id=task) == ("Task gelöscht: Papier", False)
+
+    birthday = new_id(call("add_birthday", name="Oma Erna", day=14, month=3, year=1948)[0])
+    assert call("update_birthday", birthday_id=birthday, day=15)[0].startswith("Geändert: Oma Erna, 15.03.1948 – nächster Geburtstag 15.03.2027, wird 79")
+    assert call("update_birthday", birthday_id=birthday, year=0)[0].startswith("Geändert: Oma Erna, 15.03. – nächster Geburtstag 15.03.2027.")
+    assert call("delete_birthday", birthday_id=birthday) == ("Geburtstag gelöscht: Oma Erna", False)
+
+    note = new_id(call("create_note", title="Baumarkt", text="Schrauben")[0])
+    assert call("update_note", note_id=note, text="Dübel\n\nLeim")[0].endswith("(für David)\nDübel\n\nLeim")
+
+    assert call("list_shopping_items")[0] == "Die Einkaufsliste ist leer."
+    text = call("add_shopping_items", items=["Milch", "Eier"])[0]
+    eggs = new_id(text)
+    assert call("add_shopping_items", items=["eier"])[0] == "Stand schon drauf: Eier"
+    assert call("update_shopping_item", item_id=eggs, done=True)[0] == f"Geändert: [{eggs}] ✓ Eier (von David)"
+    assert "Eier" not in call("list_shopping_items")[0] and "✓ Eier" in call("list_shopping_items", include_done=True)[0]
+    assert call("delete_shopping_items", item_ids=[eggs])[0] == "Gelöscht: Eier"
+
+
+def test_calendar_over_http(setup):
+    http, fake = setup
+    init(http)
+
+    def call(name, /, **args):
+        r = rpc(http, "tools/call", {"name": name, "arguments": args}, id=50).json()["result"]
+        return r["content"][0]["text"], bool(r.get("isError"))
+
+    assert call("list_events") == ("Keine Termine vom 01.12.2026 bis 31.12.2026.", False)
+    text, error = call("create_event", title="Zahnarzt", start="2026-12-28 10:30", persons=["David"], reminders=["1h", "1d 18:00"],
+                       location="Dr. Maier", note="Karte mitnehmen")
+    assert not error, text
+    event = text.split("[", 1)[1].split("]", 1)[0]
+    line = f"[{event}] Mo 28.12.2026, 10:30–11:30 — Zahnarzt — für David — 📍 Dr. Maier — 🔔 1 Std. vorher, am Vortag um 18:00\n  Karte mitnehmen"
+    assert text == "Termin angelegt:\n" + line
+    assert f"- 2026-12-28 10:30–11:30 Zahnarzt @David 🔔 1h 🔔 1d 18:00 📍 Dr. Maier <!-- id:{event} von:David -->\n  Karte mitnehmen\n" in fake.text("Kalender/2026.md")
+    assert call("list_events", query="zahnarzt")[0] == line
+
+    text, _ = call("update_event", event_id=event, start="2027-01-04", reminders=[], location="", persons=["Familie"])
+    assert text == f"Termin geändert:\n[{event}] Mo 04.01.2027, 10:30–11:30 — Zahnarzt — für die ganze Familie\n  Karte mitnehmen"
+    assert call("list_events", start="2027-01-01", end="2027-01-31")[0].startswith(f"[{event}]")
+    assert "Fr 18.12.2026, 21:00 – Sa 19.12.2026, 06:35 — Nachtdienst — für David" in call("create_event", start="2026-12-18", shift="Nacht")[0]
+    assert "So 27.12.2026 – Mi 30.12.2026, ganztägig — Ski — für alle" in call("create_event", title="Ski", start="2026-12-27", end="2026-12-30")[0]
+
+    for name, args in [("create_event", {"title": "x", "start": ""}), ("create_event", {"title": "x", "start": "bald"}),
+                       ("update_event", {"event_id": event}), ("update_event", {"event_id": "x", "title": "y"}), ("list_events", {"start": "10:00"})]:
+        assert call(name, **args)[1], (name, args)
+    assert call("delete_event", event_id=event)[0].startswith("Termin gelöscht:")
+    assert call("delete_event", event_id=event)[1]
 
 
 def test_upload_link_brings_large_files_to_a_note(setup):

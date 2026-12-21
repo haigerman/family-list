@@ -1,7 +1,8 @@
 """
-Der MCP-Server: macht die Notizen der Family List für Claude erreichbar. In claude.ai als
-eigener Connector eingebunden, kann Claude in jedem Chat Notizen anlegen, ergänzen und lesen –
-samt Anhängen (fertige PDFs aus Markdown, Fotos, Dateien aus dem Netz).
+Der MCP-Server: macht die Family List (Notizen, Tasks, Geburtstage, Einkaufsliste) und die Termine
+von Ultra Calendar für Claude erreichbar. In claude.ai als eigener Connector eingebunden, kann
+Claude in jedem Chat Einträge lesen, anlegen, ändern und löschen – Notizen samt Anhängen (fertige
+PDFs aus Markdown, Fotos, Dateien aus dem Netz).
 
 Zugang nur über den geheimen Pfad: https://<host>/<WRAPPER_SECRET>/mcp
 """
@@ -32,17 +33,24 @@ from . import __version__
 from .inputs import AttachmentInput, to_file
 from .notes import Note
 from .opencloud import OpenCloud, OpenCloudError
-from .service import NotesService
-from .birthdays import age_on, next_date
+from .service import KEEP, NotesService
+from .birthdays import Birthday, age_on, next_date
+from .event_tools import EVENT_INSTRUCTIONS, register as register_event_tools
+from .shop import ShopItem
 from .tasks import Task
 from .upload import UploadGrants, upload_routes
 
 log = logging.getLogger("familylist_wrapper")
 
 INSTRUCTIONS = """\
-Family List is the family's shared app (shopping list, tasks, birthdays, notes). These tools
-manage NOTES, TASKS and BIRTHDAYS. Both live in a shared OpenCloud space as Markdown and appear in the
-Android app. A note is visible only to the person who owns it; tasks are visible to the whole family.
+Family List is the family's shared app (shopping list, tasks, birthdays, notes); Ultra Calendar is the
+family's calendar app. These tools manage NOTES, TASKS, BIRTHDAYS, the SHOPPING LIST and calendar EVENTS.
+All live in a shared OpenCloud space as Markdown and appear in the Android apps. A note is visible only
+to the person who owns it; tasks, birthdays and the shopping list are visible to the whole family.
+
+CHANGING AND DELETING: every entry can be changed (`update_…`) and deleted (`delete_…`). Look up the id
+with the matching `list_…` tool first; never guess an id. Only the fields you pass change. Change the
+existing entry instead of creating a second one. Delete only when the user clearly asks for it.
 
 Use them when the user dictates something to keep ("schreib mir auf …", "merk dir …",
 "leg eine Notiz an …") or gives a work order whose result should be filed
@@ -54,6 +62,8 @@ Use them when the user dictates something to keep ("schreib mir auf …", "merk 
 - `person` defaults to the wrapper's owner. Only set it when the user names someone else; valid
   names come from `list_family`.
 - After creating a note, tell the user its title and attachment names briefly.
+- `update_note` replaces the whole text: call `read_note` first and pass the complete new text. To only
+  add something, use `append_to_note`.
 - Files the user has (photos, PDFs, documents from their device or from this chat): do NOT
   base64 them unless they are tiny (a few KB) – tool arguments cannot carry large files. Instead call
   `attachment_upload_link` for the note and give the user the link; they pick the files in their
@@ -66,13 +76,18 @@ TASKS (to-dos, optionally with a reminder push at a given time):
 - `due`: reminder time in the family's local time (German time), format "YYYY-MM-DD HH:MM".
   Resolve relative dates ("morgen", "Freitag") yourself. Reminders for others need ≥ 10 minutes lead.
 - Use a note instead when there is nothing to do, only something to keep.
+- To move, reword or reassign a task use `update_task`; `complete_task` ticks it off.
 
 BIRTHDAYS (shared family birthday calendar):
 - Use `add_birthday` when the user dictates a birthday ("Omas Geburtstag ist am 14. März 1948").
   The year is optional; leave it out if unknown – never guess it.
 - Reminders are automatic and fixed (day before 15:00, on the day 10:00, for everyone); don't
   create a task for them.
-"""
+
+SHOPPING LIST (shared by the whole family):
+- `add_shopping_items` for things to buy ("setz Milch und Eier auf die Einkaufsliste") – one entry per item,
+  quantity in the text ("2 l Milch"). `update_shopping_item` with done=true ticks an item off.
+""" + EVENT_INSTRUCTIONS
 
 
 @dataclass(frozen=True)
@@ -175,6 +190,17 @@ def _describe_task(t: Task) -> str:
     return line + ("\n  " + t.note.replace("\n", "\n  ") if t.note else "")
 
 
+def _describe_birthday(b: Birthday, s: NotesService) -> str:
+    nxt = next_date(b, s.now().date())
+    age = age_on(b, nxt)
+    return (f"{b.name}, {b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
+            + f" – nächster Geburtstag {nxt:%d.%m.%Y}" + (f", wird {age}" if age is not None else "") + f". [{b.id}]")
+
+
+def _describe_item(i: ShopItem) -> str:
+    return f"[{i.id}] {'✓ ' if i.done else ''}{i.text}" + (f" (von {i.by})" if i.by else "")
+
+
 def build_server(get_service: Callable[[], NotesService], grants: UploadGrants | None = None, public_url: str = "") -> MCPServer:
     mcp = MCPServer(name="Family List", instructions=INSTRUCTIONS, version=__version__)
     grants = grants or UploadGrants()
@@ -241,6 +267,20 @@ def build_server(get_service: Callable[[], NotesService], grants: UploadGrants |
         """Read one note completely (full text and attachment list)."""
         return await run(lambda: _describe(get_service().find(note_id, person), full=True))
 
+    @mcp.tool(annotations=ToolAnnotations(title="Notiz ändern", destructiveHint=True, idempotentHint=True))
+    async def update_note(
+        note_id: Annotated[str, Field(description="Id of the note (from list_notes).")],
+        title: Annotated[str | None, Field(description="New title.")] = None,
+        text: Annotated[str | None, Field(description="The complete new text in Markdown – replaces the old text. Read the note first.")] = None,
+        remove_attachments: Annotated[list[str] | None, Field(
+            description="Names of attachments to remove; their files are deleted. Only when the user clearly asks for it.")] = None,
+        person: Person = None,
+    ) -> str:
+        """Change a note's title or text, or remove attachments. Only the fields you pass change.
+        To only add text or files use append_to_note."""
+        return await run(lambda: "Notiz geändert:\n" + _describe(get_service().update(
+            note_id, person, title=title, text=text, remove_attachments=remove_attachments), full=True))
+
     @mcp.tool(annotations=ToolAnnotations(title="Notiz löschen", destructiveHint=True, idempotentHint=True))
     async def delete_note(note_id: Annotated[str, Field(description="Id of the note to delete.")], person: Person = None) -> str:
         """Delete a note and its attachments. Only do this when the user clearly asks for it."""
@@ -281,6 +321,26 @@ def build_server(get_service: Callable[[], NotesService], grants: UploadGrants |
         """Mark a task as done."""
         return await run(lambda: "Erledigt: " + get_service().complete_task(task_id).title)
 
+    @mcp.tool(annotations=ToolAnnotations(title="Task ändern", destructiveHint=True, idempotentHint=True))
+    async def update_task(
+        task_id: Annotated[str, Field(description="Id of the task (from list_tasks or create_task).")],
+        title: Annotated[str | None, Field(description="New title.")] = None,
+        assignees: Annotated[list[str] | None, Field(
+            description="Replaces all assigned family members (names from list_family). [] = whole family.")] = None,
+        due: Annotated[str | None, Field(
+            description="New reminder time, family's local time, 'YYYY-MM-DD HH:MM'. '' removes the reminder.")] = None,
+        note: Annotated[str | None, Field(description="New details, replaces the old ones; '' removes them.")] = None,
+        done: Annotated[bool | None, Field(description="true = done, false = open again.")] = None,
+    ) -> str:
+        """Change a task. Only the fields you pass change; everything else stays."""
+        return await run(lambda: "Task geändert:\n" + _describe_task(get_service().update_task(
+            task_id, title=title, note=note, assignees=assignees, due=KEEP if due is None else _parse_due(due), done=done)))
+
+    @mcp.tool(annotations=ToolAnnotations(title="Task löschen", destructiveHint=True, idempotentHint=False))
+    async def delete_task(task_id: Annotated[str, Field(description="Id of the task (from list_tasks or create_task).")]) -> str:
+        """Delete a task for the whole family. Only do this when the user clearly asks for it; use complete_task when it is done."""
+        return await run(lambda: "Task gelöscht: " + get_service().delete_task(task_id).title)
+
     @mcp.tool(annotations=ToolAnnotations(title="Geburtstag eintragen", destructiveHint=False, idempotentHint=True))
     async def add_birthday(
         name: Annotated[str, Field(description="Whose birthday, as the family calls them, e.g. 'Oma Erna'.")],
@@ -292,17 +352,34 @@ def build_server(get_service: Callable[[], NotesService], grants: UploadGrants |
         def go() -> str:
             s = get_service()
             b = s.add_birthday(name, day, month, year)
-            nxt = next_date(b, s.now().date())
-            age = age_on(b, nxt)
-            return (f"Eingetragen: {b.name}, {b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
-                    + f" – nächster Geburtstag {nxt:%d.%m.%Y}" + (f", wird {age}" if age is not None else "") + ".")
+            return "Eingetragen: " + _describe_birthday(b, s)
         return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Geburtstag ändern", destructiveHint=True, idempotentHint=True))
+    async def update_birthday(
+        birthday_id: Annotated[str, Field(description="Id of the birthday (from list_birthdays).")],
+        name: Annotated[str | None, Field(description="New name.")] = None,
+        day: Annotated[int | None, Field(description="New day of month, 1–31.")] = None,
+        month: Annotated[int | None, Field(description="New month, 1–12.")] = None,
+        year: Annotated[int | None, Field(description="New year of birth; 0 = unknown (removes the year).")] = None,
+    ) -> str:
+        """Change a birthday. Only the fields you pass change; everything else stays."""
+        def go() -> str:
+            s = get_service()
+            b = s.update_birthday(birthday_id, name=name, day=day, month=month, year=KEEP if year is None else year or None)
+            return "Geändert: " + _describe_birthday(b, s)
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Geburtstag löschen", destructiveHint=True, idempotentHint=False))
+    async def delete_birthday(birthday_id: Annotated[str, Field(description="Id of the birthday (from list_birthdays).")]) -> str:
+        """Delete a birthday from the family birthday calendar. Only do this when the user clearly asks for it."""
+        return await run(lambda: "Geburtstag gelöscht: " + get_service().delete_birthday(birthday_id).name)
 
     @mcp.tool(annotations=ToolAnnotations(title="Geburtstage", readOnlyHint=True))
     async def list_birthdays(
         count: Annotated[int, Field(description="How many upcoming birthdays to list (0 = all).")] = 10,
     ) -> str:
-        """List upcoming birthdays from the family calendar, the next one first, with age if the year is known."""
+        """List upcoming birthdays from the family calendar with their ids, the next one first, with age if the year is known."""
         def go() -> str:
             s = get_service()
             today = s.now().date()
@@ -315,13 +392,54 @@ def build_server(get_service: Callable[[], NotesService], grants: UploadGrants |
                 days = (nxt - today).days
                 when = "heute" if days == 0 else "morgen" if days == 1 else f"in {days} Tagen"
                 age = age_on(b, nxt)
-                lines.append(f"{nxt:%d.%m.%Y} ({_WEEKDAYS[nxt.weekday()]}) – {b.name}" + (f", wird {age}" if age is not None else "") + f" – {when}")
+                lines.append(f"{nxt:%d.%m.%Y} ({_WEEKDAYS[nxt.weekday()]}) – {b.name}" + (f", wird {age}" if age is not None else "") + f" – {when} [{b.id}]")
             return "\n".join(lines) if lines else "Noch keine Geburtstage eingetragen."
         return await run(go)
 
+    @mcp.tool(annotations=ToolAnnotations(title="Einkaufsliste", readOnlyHint=True))
+    async def list_shopping_items(
+        include_done: Annotated[bool, Field(description="Also list items that are already ticked off.")] = False,
+    ) -> str:
+        """List the family's shopping list with ids (open items by default)."""
+        def go() -> str:
+            items = [i for i in get_service().shopping() if include_done or not i.done]
+            return "\n".join(_describe_item(i) for i in sorted(items, key=lambda i: i.done)) if items else "Die Einkaufsliste ist leer."
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Auf die Einkaufsliste", destructiveHint=False, idempotentHint=True))
+    async def add_shopping_items(
+        items: Annotated[list[str], Field(description="One entry per item, with quantity if known, e.g. ['2 l Milch', 'Eier'].")],
+    ) -> str:
+        """Add items to the family's shopping list. Items that are already open on the list are not added twice."""
+        def go() -> str:
+            added, known = get_service().add_shopping(items)
+            lines = ["Auf der Einkaufsliste:"] + [_describe_item(i) for i in added] if added else []
+            if known:
+                lines.append("Stand schon drauf: " + ", ".join(i.text for i in known))
+            return "\n".join(lines)
+        return await run(go)
+
+    @mcp.tool(annotations=ToolAnnotations(title="Einkaufseintrag ändern", destructiveHint=True, idempotentHint=True))
+    async def update_shopping_item(
+        item_id: Annotated[str, Field(description="Id of the item (from list_shopping_items).")],
+        text: Annotated[str | None, Field(description="New text.")] = None,
+        done: Annotated[bool | None, Field(description="true = bought (ticked off), false = open again.")] = None,
+    ) -> str:
+        """Change an item on the shopping list or tick it off. Only the fields you pass change."""
+        return await run(lambda: "Geändert: " + _describe_item(get_service().update_shopping(item_id, text=text, done=done)))
+
+    @mcp.tool(annotations=ToolAnnotations(title="Von der Einkaufsliste löschen", destructiveHint=True, idempotentHint=False))
+    async def delete_shopping_items(
+        item_ids: Annotated[list[str], Field(description="Ids of the items to delete (from list_shopping_items).")],
+    ) -> str:
+        """Delete items from the shopping list. Only do this when the user clearly asks for it; tick bought items off instead."""
+        return await run(lambda: "Gelöscht: " + ", ".join(i.text for i in get_service().delete_shopping(item_ids)))
+
+    register_event_tools(mcp, run, get_service)
+
     @mcp.tool(annotations=ToolAnnotations(title="Familie", readOnlyHint=True))
     async def list_family() -> str:
-        """Names of the family members (valid values for `person`) and the default owner."""
+        """Names of the family members (valid values for `person`, `assignees` and `persons`) and the default owner."""
         def go() -> str:
             s = get_service()
             names = s.family()

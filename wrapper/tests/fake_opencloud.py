@@ -1,8 +1,8 @@
-"""Ein OpenCloud-Space im Speicher: Graph-Abfrage, GET/PUT mit ETag, MKCOL, DELETE."""
+"""Ein OpenCloud-Space im Speicher: Graph-Abfrage, GET/PUT mit ETag, PROPFIND, MKCOL, DELETE."""
 
 from __future__ import annotations
 
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -44,6 +44,14 @@ class FakeOpenCloud:
         rel = unquote(url[len(SPACE):].lstrip("/"))
         parent = rel.rpartition("/")[0]
         m = request.method
+        if m == "PROPFIND" and request.headers.get("Depth") == "1" and rel in self.folders:
+            children = [p for p in sorted([*self.files, *self.folders]) if p.rpartition("/")[0] == rel and p != rel]
+            base = unquote(httpx.URL(SPACE).path)
+            entries = "".join(
+                f"<d:response><d:href>{quote(f'{base}/{p}')}{'/' if p in self.folders else ''}</d:href><d:propstat><d:prop><d:resourcetype>"
+                f"{'<d:collection/>' if p in self.folders else ''}</d:resourcetype></d:prop></d:propstat></d:response>"
+                for p in [rel, *children])
+            return httpx.Response(207, text=f'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{entries}</d:multistatus>')
         if m == "PROPFIND":
             return httpx.Response(207 if rel == "" or rel in self.folders or rel in self.files else 404)
         if m == "GET":

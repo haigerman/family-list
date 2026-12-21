@@ -1,5 +1,6 @@
 """
-Was der Wrapper mit dem Space tut: Notizen lesen, anlegen, ergänzen, löschen und Anhänge ablegen.
+Was der Wrapper mit dem Space tut: Notizen (samt Anhängen), Tasks, Geburtstage und Einkaufsliste
+lesen, anlegen, ändern und löschen. Termine stehen in event_service.py.
 
 Geschrieben wird wie in der App (data/Sync.kt): neuesten Stand holen, nur die eigene Änderung
 anwenden, mit ETag-Prüfung speichern – kommt jemand dazwischen, neu lesen und wiederholen.
@@ -11,13 +12,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Callable
+from typing import Any, Callable
 
 from .notes import (
-    ATTACHMENT_FOLDER, FILE, Attachment, Note, folder_name, link_path, new_id, note_folders, parse_notes,
+    ATTACHMENT_FOLDER, FILE, Attachment, Note, _head, _one_line, folder_name, link_path, new_id, note_folders, parse_notes,
     safe_file_name, with_title_fallback, write_notes,
 )
 from .opencloud import Conflict, OpenCloud, OpenCloudError, split_path
+from .event_service import EventService
+from .shop import FILE as SHOP_FILE
+from .shop import ShopItem, parse_shop, write_shop
 from .birthdays import FILE as BIRTHDAYS_FILE
 from .birthdays import Birthday, parse_birthdays, valid, write_birthdays
 from .tasks import FILE as TASKS_FILE
@@ -27,6 +31,9 @@ from .tasks import Task, parse_tasks, write_tasks
 MIN_LEAD = timedelta(minutes=10)
 
 FAMILY_FILE = "Familie.md"
+
+# „nicht angegeben“ dort, wo None selbst ein Wert ist (keine Erinnerung, kein Geburtsjahr)
+KEEP: Any = object()
 
 
 @dataclass(frozen=True)
@@ -43,13 +50,18 @@ class NotesService:
         self.space_url = space_url
         self.default_person = default_person.strip()
         self.now = now
+        self.calendar = EventService(self)
 
     # ------------------------------------------------------------ Lesen
 
     def family(self) -> list[str]:
         """Die Namen aus Familie.md (dort trägt sich jeder ein, der die App eingerichtet hat)."""
+        return [name for _, name in self.members()]
+
+    def members(self) -> list[tuple[str, str]]:
+        """Kennung und Name aus Familie.md; Kinder erkennt man an der Kennung „kind-…“."""
         text, _ = self.cloud.read(self.space_url, FAMILY_FILE)
-        names = []
+        members = []
         for line in (text or "").splitlines():
             m = re.match(r"^ ?[-*+]\s+(.*)$", line.rstrip())
             if not m:
@@ -57,8 +69,8 @@ class NotesService:
             name = re.sub(r"<!--.*?-->", "", m.group(1))
             name = re.sub(r"\s*\(#[0-9a-fA-F]{6}\)\s*$", "", name.strip()).strip()
             if name:
-                names.append(name)
-        return names
+                members.append((_head(m.group(1))[1].get("id", ""), name))
+        return members
 
     def notes(self) -> list[Note]:
         text, _ = self.cloud.read(self.space_url, FILE)
@@ -138,6 +150,46 @@ class NotesService:
             raise
         return result["note"]
 
+    def update(self, note_id: str, person: str | None, *, title: str | None = None, text: str | None = None,
+               remove_attachments: list[str] | None = None) -> Note:
+        """Titel und/oder Text ersetzen, Anhänge entfernen; Ersteller, Datum und übrige Anhänge bleiben."""
+        if title is None and text is None and not remove_attachments:
+            raise OpenCloudError("Es ist nichts angegeben, was sich an der Notiz ändern soll.")
+        current = self.find(note_id, person)
+        unwanted = {name.strip() for name in remove_attachments or []}
+        unknown = unwanted - {a.name for a in current.attachments}
+        if unknown:
+            have = ", ".join(a.name for a in current.attachments) or "keine"
+            raise OpenCloudError(f"Anhang nicht gefunden: {', '.join(sorted(unknown))}. Vorhanden: {have}.")
+        result: dict[str, Note] = {}
+        removed: list[Attachment] = []
+        remaining: list[Note] = []
+
+        def change(notes: list[Note]) -> list[Note]:
+            result.clear()
+            remaining.clear()
+            for n in notes:
+                if n.id == current.id:
+                    removed[:] = [a for a in n.attachments if a.name in unwanted]
+                    body = n.text if text is None else text.strip("\n")
+                    n = result["note"] = replace(
+                        n, title=n.title if title is None else with_title_fallback(title, body), text=body,
+                        attachments=tuple(a for a in n.attachments if a.name not in unwanted),
+                    )
+                remaining.append(n)
+            if not result:
+                raise OpenCloudError("Die Notiz wurde inzwischen gelöscht.")
+            return list(remaining)
+
+        self._change(change)
+        # wie in der App: entfernte Dateien im Space löschen – außer eine andere Notiz verweist noch darauf
+        still_used = {tuple(split_path(a.path)) for n in remaining for a in n.attachments}
+        for a in removed:
+            parts = split_path(a.path)
+            if len(parts) >= 2 and parts[0] == ATTACHMENT_FOLDER and tuple(parts) not in still_used:
+                self.cloud.delete(self.space_url, a.path)
+        return result["note"]
+
     def delete(self, note_id: str, person: str | None) -> Note:
         current = self.find(note_id, person)
         remaining: list[Note] = []
@@ -215,35 +267,56 @@ class NotesService:
         who = self.assignees(assignees)
         by = self.default_person or ""
         if due is not None:
-            due = due.replace(second=0, microsecond=0)
-            if due <= self.now():
-                raise OpenCloudError(f"Die Erinnerungszeit {due:%d.%m.%Y %H:%M} liegt in der Vergangenheit.")
-            others = [n for n in who if n.lower() != by.lower()] if who else ["alle"]
-            if others and due < self.now() + MIN_LEAD:
-                raise OpenCloudError(
-                    f"Die Erinnerung ({due:%d.%m.%Y %H:%M}) muss mindestens 10 Minuten in der Zukunft liegen – "
-                    "so lange kann es dauern, bis der Task auf den Handys der anderen ankommt."
-                )
+            due = self._check_due(due, who)
         task = Task(new_id(), title, False, who, due, note.strip(), by)
         self._change_tasks(lambda tasks: tasks + [task])
         return task
 
+    def _check_due(self, due: datetime, who: tuple[str, ...]) -> datetime:
+        """Eine neue Erinnerungszeit: in der Zukunft und, wenn andere erinnert werden, mit etwas Vorlauf."""
+        due = due.replace(second=0, microsecond=0)
+        if due <= self.now():
+            raise OpenCloudError(f"Die Erinnerungszeit {due:%d.%m.%Y %H:%M} liegt in der Vergangenheit.")
+        others = [n for n in who if n.lower() != self.default_person.lower()] if who else ["alle"]
+        if others and due < self.now() + MIN_LEAD:
+            raise OpenCloudError(
+                f"Die Erinnerung ({due:%d.%m.%Y %H:%M}) muss mindestens 10 Minuten in der Zukunft liegen – "
+                "so lange kann es dauern, bis der Task auf den Handys der anderen ankommt."
+            )
+        return due
+
+    def update_task(self, task_id: str, *, title: str | None = None, note: str | None = None, assignees: list[str] | None = None,
+                    due: datetime | None = KEEP, done: bool | None = None) -> Task:
+        """Ändert nur, was angegeben ist; due=None nimmt die Erinnerung weg, assignees=[] heißt wieder „für alle“."""
+        if title is None and note is None and assignees is None and due is KEEP and done is None:
+            raise OpenCloudError("Es ist nichts angegeben, was sich am Task ändern soll.")
+        if title is not None:
+            title = _one_line(title)
+            if not title:
+                raise OpenCloudError("Ein Task braucht einen Titel.")
+            back = parse_tasks(write_tasks([Task("x", title)]))
+            if [(t.title, t.assignees, t.due) for t in back] != [(title, (), None)]:
+                raise OpenCloudError("Im Titel darf kein „@Name“ und keine „⏰ Zeit“ stehen – Personen und Erinnerung bitte getrennt angeben.")
+        who = self.assignees(assignees) if assignees is not None else None
+
+        def patch(t: Task) -> Task:
+            new_who = t.assignees if who is None else who
+            return replace(
+                t, title=t.title if title is None else title, note=t.note if note is None else note.strip(), assignees=new_who,
+                due=t.due if due is KEEP else None if due is None else self._check_due(due, new_who),
+                done=t.done if done is None else done,
+            )
+
+        return self._patch_task(task_id, patch)
+
     def complete_task(self, task_id: str) -> Task:
-        result: dict[str, Task] = {}
+        return self._patch_task(task_id, lambda t: replace(t, done=True))
 
-        def change(tasks: list[Task]) -> list[Task]:
-            out = []
-            for t in tasks:
-                if t.id == task_id.strip():
-                    t = replace(t, done=True)
-                    result["task"] = t
-                out.append(t)
-            if "task" not in result:
-                raise OpenCloudError(f"Kein Task mit der Kennung „{task_id}“ gefunden.")
-            return out
+    def delete_task(self, task_id: str) -> Task:
+        return self._delete(TASKS_FILE, parse_tasks, write_tasks, [task_id], "Task")[0]
 
-        self._change_tasks(change)
-        return result["task"]
+    def _patch_task(self, task_id: str, patch: Callable[[Task], Task]) -> Task:
+        return self._patch(TASKS_FILE, parse_tasks, write_tasks, task_id, patch, "Task")
 
     # ------------------------------------------------------------ Geburtstage
 
@@ -253,27 +326,92 @@ class NotesService:
 
     def add_birthday(self, name: str, day: int, month: int, year: int | None) -> Birthday:
         """Wie „＋ Geburtstag“ in der App; Erinnerungen (Vortag 15:00, Tag 10:00) stellt die App selbst."""
-        name = re.sub(r"\s+", " ", name.replace("<!--", "").replace("-->", "")).strip()[:40]
-        if not name:
-            raise OpenCloudError("Ein Geburtstag braucht einen Namen.")
-        today = self.now().date()
-        if year is not None and not 1900 <= year <= today.year:
-            raise OpenCloudError(f"Das Jahr {year} passt nicht (1900 bis {today.year}).")
-        if not valid(day, month, year):
-            raise OpenCloudError(f"Den {day}.{month}.{year or ''} gibt es nicht.")
-        if year is not None and (year, month, day) > (today.year, today.month, today.day):
-            raise OpenCloudError("Der Geburtstag liegt in der Zukunft.")
-        entry = Birthday(new_id(), name, month, day, year, self.default_person)
+        entry = self._check_birthday(Birthday(new_id(), name, month, day, year, self.default_person))
 
         def change(items: list[Birthday]) -> list[Birthday]:
-            for b in items:
-                if b.name.lower() == name.lower():
-                    when = f"{b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
-                    raise OpenCloudError(f"{b.name} steht schon im Kalender ({when}). Ändern geht in der App.")
+            self._no_double(items, entry)
             return items + [entry]
 
         self._change_file(BIRTHDAYS_FILE, lambda text: write_birthdays(change(parse_birthdays(text))))
         return entry
+
+    def update_birthday(self, birthday_id: str, *, name: str | None = None, day: int | None = None, month: int | None = None,
+                        year: int | None = KEEP) -> Birthday:
+        """Ändert nur, was angegeben ist; year=None heißt: Geburtsjahr unbekannt."""
+        if name is None and day is None and month is None and year is KEEP:
+            raise OpenCloudError("Es ist nichts angegeben, was sich am Geburtstag ändern soll.")
+
+        def patch(b: Birthday) -> Birthday:
+            return self._check_birthday(replace(
+                b, name=b.name if name is None else name, day=b.day if day is None else day,
+                month=b.month if month is None else month, year=b.year if year is KEEP else year,
+            ))
+
+        return self._patch(BIRTHDAYS_FILE, parse_birthdays, write_birthdays, birthday_id, patch, "Geburtstag", self._no_double)
+
+    def delete_birthday(self, birthday_id: str) -> Birthday:
+        return self._delete(BIRTHDAYS_FILE, parse_birthdays, write_birthdays, [birthday_id], "Geburtstag")[0]
+
+    def _check_birthday(self, b: Birthday) -> Birthday:
+        name = re.sub(r"\s+", " ", b.name.replace("<!--", "").replace("-->", "")).strip()[:40]
+        if not name:
+            raise OpenCloudError("Ein Geburtstag braucht einen Namen.")
+        today = self.now().date()
+        if b.year is not None and not 1900 <= b.year <= today.year:
+            raise OpenCloudError(f"Das Jahr {b.year} passt nicht (1900 bis {today.year}).")
+        if not valid(b.day, b.month, b.year):
+            raise OpenCloudError(f"Den {b.day}.{b.month}.{b.year or ''} gibt es nicht.")
+        if b.year is not None and (b.year, b.month, b.day) > (today.year, today.month, today.day):
+            raise OpenCloudError("Der Geburtstag liegt in der Zukunft.")
+        return replace(b, name=name)
+
+    @staticmethod
+    def _no_double(items: list[Birthday], entry: Birthday) -> None:
+        for b in items:
+            if b.id != entry.id and b.name.lower() == entry.name.lower():
+                when = f"{b.day:02d}.{b.month:02d}." + (str(b.year) if b.year else "")
+                raise OpenCloudError(f"{b.name} steht schon im Kalender ({when}, Kennung {b.id}) – zum Ändern update_birthday verwenden.")
+
+    # ------------------------------------------------------------ Einkaufsliste
+
+    def shopping(self) -> list[ShopItem]:
+        text, _ = self.cloud.read(self.space_url, SHOP_FILE)
+        return parse_shop(text or "")
+
+    def add_shopping(self, texts: list[str]) -> tuple[list[ShopItem], list[ShopItem]]:
+        """Neue Einträge – und die, die schon offen auf der Liste standen und nicht doppelt dazukommen."""
+        wanted = [t for t in map(_one_line, texts) if t]
+        if not wanted:
+            raise OpenCloudError("Es ist nichts angegeben, was auf die Einkaufsliste soll.")
+        added: list[ShopItem] = []
+        known: list[ShopItem] = []
+
+        def change(items: list[ShopItem]) -> list[ShopItem]:
+            added.clear()
+            known.clear()
+            waiting = {i.text.lower(): i for i in items if not i.done}
+            for text in wanted:
+                if text.lower() in waiting:
+                    known.append(waiting[text.lower()])
+                    continue
+                item = waiting[text.lower()] = ShopItem(new_id(), text, False, self.default_person)
+                added.append(item)
+            return items + added
+
+        self._change_file(SHOP_FILE, lambda text: write_shop(change(parse_shop(text))))
+        return list(added), [i for i in known if i not in added]
+
+    def update_shopping(self, item_id: str, *, text: str | None = None, done: bool | None = None) -> ShopItem:
+        if text is None and done is None:
+            raise OpenCloudError("Es ist nichts angegeben, was sich am Eintrag ändern soll.")
+        new_text = None if text is None else _one_line(text)
+        if new_text == "":
+            raise OpenCloudError("Der Eintrag braucht einen Text – zum Entfernen delete_shopping_items verwenden.")
+        return self._patch(SHOP_FILE, parse_shop, write_shop, item_id, lambda i: replace(
+            i, text=i.text if new_text is None else new_text, done=i.done if done is None else done), "Eintrag")
+
+    def delete_shopping(self, item_ids: list[str]) -> list[ShopItem]:
+        return self._delete(SHOP_FILE, parse_shop, write_shop, item_ids, "Eintrag")
 
     # ------------------------------------------------------------ Schreiben mit ETag-Prüfung
 
@@ -282,6 +420,47 @@ class NotesService:
 
     def _change_tasks(self, mutate: Callable[[list[Task]], list[Task]]) -> None:
         self._change_file(TASKS_FILE, lambda text: write_tasks(mutate(parse_tasks(text))))
+
+    def _patch(self, file: str, parse: Callable[[str], list], write: Callable[[list], str], item_id: str,
+               patch: Callable[[Any], Any], kind: str, check: Callable[[list, Any], None] | None = None) -> Any:
+        """Einen Eintrag auf dem neuesten Stand der Datei ändern."""
+        result: list[Any] = []
+
+        def render(text: str) -> str:
+            result.clear()
+            items = parse(text)
+            out = []
+            for i in items:
+                if i.id == item_id.strip():
+                    i = patch(i)
+                    result.append(i)
+                out.append(i)
+            if not result:
+                raise OpenCloudError(f"Kein {kind} mit der Kennung „{item_id}“ gefunden.")
+            if check:
+                check(items, result[0])
+            return write(out)
+
+        self._change_file(file, render)
+        return result[0]
+
+    def _delete(self, file: str, parse: Callable[[str], list], write: Callable[[list], str], item_ids: list[str], kind: str) -> list:
+        """Einträge löschen; fehlt einer, bleibt die Datei unverändert."""
+        wanted = {i.strip() for i in item_ids if i.strip()}
+        if not wanted:
+            raise OpenCloudError("Keine Kennung angegeben.")
+        gone: list[Any] = []
+
+        def render(text: str) -> str:
+            items = parse(text)
+            gone[:] = [i for i in items if i.id in wanted]
+            missing = wanted - {i.id for i in gone}
+            if missing:
+                raise OpenCloudError(f"Kein {kind} mit der Kennung „{'“, „'.join(sorted(missing))}“ gefunden.")
+            return write([i for i in items if i.id not in wanted])
+
+        self._change_file(file, render)
+        return gone
 
     def _change_file(self, name: str, render: Callable[[str], str]) -> None:
         for _ in range(5):

@@ -2,8 +2,9 @@
 
 Android-App für die Familie mit vier Reitern: einer gemeinsamen **Einkaufsliste**, **Tasks**
 mit Erinnerung, einem **Geburtstagskalender** und persönlichen **Notizen** mit Anhängen.
-Notizen, Tasks und Geburtstage lassen sich auch aus einem Chat mit **Claude** anlegen – über den
-[Wrapper](wrapper/README.md) auf dem eigenen Server. Alle Daten liegen als lesbare Markdown-Dateien in einem **OpenCloud-Space**, auf
+Alle Einträge lassen sich auch aus einem Chat mit **Claude** anlegen, ändern und löschen – über den
+[Wrapper](wrapper/README.md) auf dem eigenen Server, der auch die Termine von
+[Ultra Calendar](https://github.com/haigerman/ultra-calendar) kennt. Alle Daten liegen als lesbare Markdown-Dateien in einem **OpenCloud-Space**, auf
 den alle Familienmitglieder Zugriff haben – ein eigener Server oder ein Konto bei einem Dritten
 ist nicht nötig.
 
@@ -168,8 +169,8 @@ Erinnerungen; die Test-Benachrichtigung sagt, ob sie pünktlich kam. Manche Hers
 | `ui/TasksTab.kt`, `ui/TaskEditor.kt` | Tasks und der Dialog zum Anlegen/Ändern |
 | `ui/BirthdaysTab.kt`, `data/Birthdays.kt` | Geburtstagskalender; nächster Geburtstag, Alter, feste Erinnerungszeiten |
 | `ui/NotesTab.kt`, `data/Attachments.kt` | Notizen mit Markdown-Ansicht; Anhänge hochladen, zwischenspeichern, öffnen |
-| `wrapper/` | MCP-Server, über den Claude Notizen ablegt ([eigene Anleitung](wrapper/README.md)) |
-| `spec/*-beispiel.md` | Formate von Notizen, Tasks und Geburtstagen – App und Wrapper testen beide dagegen |
+| `wrapper/` | MCP-Server, über den Claude Einträge und Termine liest und ändert ([eigene Anleitung](wrapper/README.md)) |
+| `spec/*-beispiel.md` | Formate von Notizen, Tasks, Geburtstagen und Einkaufsliste – App und Wrapper testen beide dagegen; das Kalenderformat gehört zu Ultra Calendar |
 | `ui/SettingsScreen.kt` | Name, Tag-Farbe, OpenCloud-Zugang, Space-Auswahl |
 | `data/Markdown.kt` | Liest und schreibt die Markdown-Dateien |
 | `data/Ops.kt` | Die Änderungen („abhaken“, „ergänzen“ …) und wie sie auf einen Stand angewendet werden |

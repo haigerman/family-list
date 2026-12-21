@@ -1,7 +1,8 @@
 # Family List Wrapper
 
-Ein kleiner Server, über den **Claude** Notizen in der Family List ablegen kann – direkt aus
-einem Chat in claude.ai oder der Claude-App. Er spricht das *Model Context Protocol* (MCP) und
+Ein kleiner Server, über den **Claude** die Einträge der Family List und die Termine von
+[Ultra Calendar](https://github.com/haigerman/ultra-calendar) lesen, anlegen, ändern und löschen kann –
+direkt aus einem Chat in claude.ai oder der Claude-App. Er spricht das *Model Context Protocol* (MCP) und
 wird in Claude als **eigener Connector** eingebunden. Die Notizen landen in `Notizen.md` im
 OpenCloud-Space, Anhänge in einem Ordner mit Datum und Titel der Notiz, z. B.
 `Anhänge/2026-12-01 Pro und Kontra Nintendo Switch/` – und erscheinen in der App unter
@@ -20,6 +21,10 @@ Beispiele im Chat:
 - „Trag ein: Oma Erna hat am 14. März Geburtstag, Jahrgang 1948.“ – landet im **Geburtstagskalender**.
 - „Wer hat als Nächstes Geburtstag?“
 - „Was steht in meinen Notizen zum Thema Urlaub?“
+- „Verschieb den Task ‚Müll rausbringen‘ auf Freitag und gib ihn Anna.“
+- „Setz 2 l Milch und Eier auf die Einkaufsliste.“
+- „Trag mir am 28. um 10:30 Zahnarzt ein, Erinnerung eine Stunde vorher.“ – landet in **Ultra Calendar**.
+- „Tausch meinen Frühdienst am 18. gegen Spät.“
 
 ## Werkzeuge
 
@@ -30,13 +35,26 @@ Beispiele im Chat:
 | `attachment_upload_link` | Link, über den man Dateien im Browser direkt an eine Notiz hängt |
 | `list_notes` | Notizen einer Person auflisten (neueste zuerst) |
 | `read_note` | Eine Notiz vollständig lesen |
+| `update_note` | Titel oder Text ersetzen, einzelne Anhänge entfernen |
 | `delete_note` | Notiz samt Anhängen löschen (nur auf ausdrücklichen Wunsch) |
 | `create_task` | Task anlegen – Titel, optional für wen (Namen aus der Familie), Erinnerungszeit und Notiz |
 | `list_tasks` | Offene Tasks auflisten (auf Wunsch nur für eine Person, auch erledigte) |
 | `complete_task` | Task als erledigt markieren |
+| `update_task` | Task ändern – Titel, für wen, Erinnerungszeit, Notiz, erledigt oder wieder offen |
+| `delete_task` | Task löschen |
 | `add_birthday` | Geburtstag eintragen – Name, Tag, Monat, optional Jahr |
 | `list_birthdays` | Die nächsten Geburtstage mit Wochentag und Alter |
+| `update_birthday`, `delete_birthday` | Geburtstag ändern (Name, Tag, Monat, Jahr) oder löschen |
+| `list_shopping_items` | Einkaufsliste anzeigen (auf Wunsch auch Erledigtes) |
+| `add_shopping_items` | Einträge auf die Einkaufsliste setzen – was schon offen draufsteht, kommt nicht doppelt dazu |
+| `update_shopping_item`, `delete_shopping_items` | Eintrag ändern oder abhaken, Einträge löschen |
+| `list_events` | Termine eines Zeitraums auflisten (Standard: die nächsten 30 Tage), auch nach Person oder Stichwort |
+| `create_event` | Termin anlegen – Titel, Beginn, Ende, für wen, Erinnerungen, Ort, Notiz oder Dienst-Vorlage |
+| `update_event`, `delete_event` | Termin ändern (auch verschieben) oder löschen |
 | `list_family` | Namen aus `Familie.md` – gültige Werte für „Person“ und Zuordnungen |
+
+Beim Ändern gilt überall: Nur was angegeben ist, ändert sich, der Rest bleibt. Geändert wird immer auf dem
+neuesten Stand der Datei – was jemand gleichzeitig in der App macht, geht nicht verloren.
 
 Ein Anhang hat genau eine Quelle:
 
@@ -72,7 +90,23 @@ der App angelegte. Es gelten dieselben Regeln:
 Einträge landen in `Geburtstage.md` und erscheinen in der App unter **Geburtstage**. Die
 Erinnerungen (Vortag 15:00, am Tag 10:00, für alle) stellt die App von selbst – wie bei Einträgen
 aus der App. Das Jahr ist freiwillig. Steht ein Name schon im Kalender, trägt der Wrapper ihn nicht
-doppelt ein; ändern oder löschen geht in der App.
+doppelt ein.
+
+## Termine (Ultra Calendar)
+
+Termine landen in `Kalender/<Jahr>.md` im selben Space und erscheinen in **Ultra Calendar** beim nächsten
+Abgleich. Es gelten die Regeln der App:
+
+- **Ganztägig** ist ein Termin, wenn beim Beginn die Uhrzeit fehlt. Ohne Ende dauert er eine Stunde.
+- **Für wen:** Namen aus `Familie.md` (auch Kinder) oder `Familie` für die ganze Familie; ohne Angabe
+  geht der Termin alle an.
+- **Erinnerungen** wie in der Datei: `30m`, `2h`, `1d`, `1w` vor Beginn oder `1d 18:00` (am Vortag um 18:00).
+- **Dienste:** `Früh`, `Spät`, `Nacht` und `David - MUC` setzen Titel und Zeiten wie die Knöpfe in der App.
+  Ändern sich die Vorlagen dort (`data/Shifts.kt`), auch `familylist_wrapper/events.py` anpassen.
+- **Verschieben:** Nur ein neues Datum lässt die Uhrzeit stehen, nur eine neue Uhrzeit das Datum; die Dauer
+  bleibt. Wechselt das Jahr, zieht der Termin in die andere Datei um.
+- **Sichtbar** ist, was die App der Standard-Person (`NOTE_OWNER`) zeigt: eigene Termine, Termine für alle,
+  Termine der Kinder und alle Dienste. Andere Termine listet, ändert und löscht der Wrapper nicht.
 
 ## Wem gehört eine Notiz?
 
@@ -166,8 +200,11 @@ Der Connector gilt für das ganze Claude-Konto – auch in der App am Handy.
   mitgelieferten Proxy-Vorlagen schalten sie für diesen Pfad ab.
 - Der App-Token liegt nur in der `.env` auf dem Server (Rechte `600`), nie im Git.
 - Der Container läuft als normaler Benutzer mit schreibgeschütztem Dateisystem.
-- Gelöscht wird nur der Anhang-Ordner der gelöschten Notiz (direkt unter `Anhänge/`, und nur wenn
-  keine andere Notiz darauf verweist) – und nur auf ausdrücklichen Wunsch.
+- An Dateien löscht der Wrapper nur Anhänge: den Ordner einer gelöschten Notiz oder einen entfernten
+  Anhang (nur unter `Anhänge/`, und nur wenn keine andere Notiz darauf verweist).
+- Einträge ändern und löschen soll Claude nur auf ausdrücklichen Wunsch. Wer sicher gehen will, lässt die
+  Werkzeuge `update_…` und `delete_…` in Claude auf „nachfragen“ stehen; ältere Stände stellt die
+  Versionierung von OpenCloud wieder her.
 
 ## Entwicklung
 
@@ -176,14 +213,19 @@ cd wrapper && pip install -r requirements-dev.txt && python -m pytest -q
 ```
 
 Die Tests laufen gegen einen nachgebauten OpenCloud-Space und prüfen auch den ganzen Weg über
-HTTP, wie Claude ihn nimmt. Die Formate sind in `spec/notizen-beispiel.md`,
-`spec/tasks-beispiel.md` und `spec/geburtstage-beispiel.md` festgehalten – App (Kotlin) und Wrapper (Python) testen beide gegen genau
-diese Dateien.
+HTTP, wie Claude ihn nimmt. Die Formate sind in `spec/notizen-beispiel.md`, `spec/tasks-beispiel.md`,
+`spec/geburtstage-beispiel.md` und `spec/einkaufsliste-beispiel.md` festgehalten – App (Kotlin) und Wrapper
+(Python) testen beide gegen genau diese Dateien. `spec/kalender-beispiel.md` ist eine Kopie aus dem Repo
+[ultra-calendar](https://github.com/haigerman/ultra-calendar); ändert sich das Format dort, hier nachziehen.
 
 | Datei | Aufgabe |
 |---|---|
 | `familylist_wrapper/server.py` | MCP-Server, Werkzeuge, geheimer Pfad, Start |
-| `familylist_wrapper/service.py` | Notizen anlegen/ergänzen/löschen mit ETag-Prüfung |
+| `familylist_wrapper/event_tools.py` | Die Werkzeuge für Termine |
+| `familylist_wrapper/service.py` | Notizen, Tasks, Geburtstage und Einkaufsliste anlegen/ändern/löschen mit ETag-Prüfung |
+| `familylist_wrapper/event_service.py` | Termine anlegen/verschieben/ändern/löschen, Regeln wie im Termin-Editor |
+| `familylist_wrapper/events.py` | Liest und schreibt `Kalender/<Jahr>.md`, Dienste (wie Ultra Calendar) |
+| `familylist_wrapper/shop.py` | Liest und schreibt `Einkaufsliste.md` (wie die App) |
 | `familylist_wrapper/notes.py` | Liest und schreibt `Notizen.md` (wie die App) |
 | `familylist_wrapper/tasks.py` | Liest und schreibt `Tasks.md` (wie die App) |
 | `familylist_wrapper/birthdays.py` | Liest und schreibt `Geburtstage.md`, rechnet nächsten Geburtstag und Alter (wie die App) |
